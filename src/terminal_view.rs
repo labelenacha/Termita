@@ -1,0 +1,328 @@
+//! Widget de `iced` que dibuja una [`Session`] y avisa cuando cambia el
+//! espacio disponible para el terminal.
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::CursorShape;
+use iced::advanced::text::{self as core_text, Paragraph as _};
+use iced::alignment;
+use iced::font::{Style, Weight};
+use iced::mouse;
+use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Program};
+use iced::widget::text::{LineHeight, Shaping, Wrapping};
+use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
+
+use crate::colors::Resolver;
+use crate::config::{ColorScheme, Rgb};
+use crate::session::Session;
+
+/// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellMetrics {
+    pub font: Font,
+    pub font_size: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl CellMetrics {
+    /// Mide el ancho y alto de celda de una fuente monoespaciada.
+    pub fn measure(font: Font, font_size: f32) -> Self {
+        const SAMPLE: &str = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+
+        let paragraph = <Renderer as core_text::Renderer>::Paragraph::with_text(core_text::Text {
+            content: SAMPLE,
+            bounds: Size::INFINITE,
+            size: Pixels(font_size),
+            line_height: LineHeight::default(),
+            font,
+            align_x: core_text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: Shaping::Advanced,
+            wrapping: Wrapping::None,
+        });
+        let bounds = paragraph.min_bounds();
+
+        Self {
+            font,
+            font_size,
+            width: (bounds.width / SAMPLE.len() as f32).max(1.0),
+            height: bounds.height.ceil().max(1.0),
+        }
+    }
+}
+
+/// Programa de `canvas` que dibuja una sesión.
+pub struct TerminalView<'a, Message> {
+    pub session: &'a Session,
+    pub scheme: &'a ColorScheme,
+    pub metrics: CellMetrics,
+    /// Mensaje a publicar cuando cambia el tamaño del área del terminal.
+    pub on_resize: fn(Size) -> Message,
+}
+
+/// Estado interno del widget entre frames.
+#[derive(Default)]
+pub struct ViewState {
+    last_size: Option<Size>,
+}
+
+impl<Message> Program<Message> for TerminalView<'_, Message> {
+    type State = ViewState;
+
+    fn update(
+        &self,
+        state: &mut ViewState,
+        _event: &Event,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        // Cualquier evento (incluido el de redibujado) sirve para detectar
+        // que el layout cambió el tamaño del widget.
+        let size = bounds.size();
+        if state.last_size != Some(size) {
+            state.last_size = Some(size);
+            return Some(Action::publish((self.on_resize)(size)));
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &ViewState,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let metrics = self.metrics;
+        let cell = Size::new(metrics.width, metrics.height);
+
+        let term = self.session.term().lock();
+        let content = term.renderable_content();
+        let resolver = Resolver {
+            scheme: self.scheme,
+            overrides: content.colors,
+        };
+        let default_bg = self.scheme.background;
+        let offset = content.display_offset as i32;
+
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), color(default_bg));
+
+        let mut run = TextRun::default();
+        for indexed in content.display_iter {
+            let row = indexed.point.line.0 + offset;
+            let column = indexed.point.column.0;
+            let cell_flags = indexed.cell.flags;
+
+            if cell_flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+
+            let colors = resolver.cell(indexed.cell.fg, indexed.cell.bg, cell_flags);
+            let position = Point::new(column as f32 * cell.width, row as f32 * cell.height);
+            let width_cells = if cell_flags.contains(Flags::WIDE_CHAR) {
+                2.0
+            } else {
+                1.0
+            };
+
+            if colors.bg != default_bg {
+                frame.fill_rectangle(
+                    position,
+                    Size::new(cell.width * width_cells, cell.height),
+                    color(colors.bg),
+                );
+            }
+
+            let decoration = cell_flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+            if decoration {
+                let thickness = (metrics.font_size / 14.0).max(1.0);
+                let width = cell.width * width_cells;
+                if cell_flags.intersects(Flags::ALL_UNDERLINES) {
+                    let y = position.y + cell.height - thickness * 2.0;
+                    frame.fill_rectangle(
+                        Point::new(position.x, y),
+                        Size::new(width, thickness),
+                        color(colors.fg),
+                    );
+                }
+                if cell_flags.contains(Flags::STRIKEOUT) {
+                    let y = position.y + cell.height / 2.0;
+                    frame.fill_rectangle(
+                        Point::new(position.x, y),
+                        Size::new(width, thickness),
+                        color(colors.fg),
+                    );
+                }
+            }
+
+            let c = indexed.cell.c;
+            if c == ' ' || c == '\t' || cell_flags.contains(Flags::HIDDEN) {
+                run.flush(&mut frame, metrics);
+                continue;
+            }
+
+            let font = cell_font(metrics.font, cell_flags);
+            // Los caracteres anchos se dibujan solos para no descuadrar la
+            // rejilla; el resto se agrupa en tramos del mismo estilo.
+            let wide = width_cells > 1.0;
+            if wide || !run.continues(row, column, colors.fg, font) {
+                run.flush(&mut frame, metrics);
+                run.start(row, column, position, colors.fg, font);
+            }
+            run.push(c, indexed.cell.zerowidth());
+            if wide {
+                run.flush(&mut frame, metrics);
+            }
+        }
+        run.flush(&mut frame, metrics);
+
+        // Cursor.
+        let cursor = content.cursor;
+        let cursor_row = cursor.point.line.0 + offset;
+        if cursor.shape != CursorShape::Hidden
+            && (0..term.grid().screen_lines() as i32).contains(&cursor_row)
+        {
+            let position = Point::new(
+                cursor.point.column.0 as f32 * cell.width,
+                cursor_row as f32 * cell.height,
+            );
+            let cursor_color = resolver.named(alacritty_terminal::vte::ansi::NamedColor::Cursor);
+            draw_cursor(
+                &mut frame,
+                cursor.shape,
+                position,
+                cell,
+                cursor_color,
+                metrics,
+            );
+
+            // En el cursor de bloque, se repinta el carácter con el color de fondo.
+            if cursor.shape == CursorShape::Block {
+                let under = &term.grid()[cursor.point];
+                if under.c != ' ' && under.c != '\t' {
+                    frame.fill_text(canvas::Text {
+                        content: under.c.to_string(),
+                        position,
+                        color: color(default_bg),
+                        size: Pixels(metrics.font_size),
+                        line_height: LineHeight::Absolute(Pixels(metrics.height)),
+                        font: cell_font(metrics.font, under.flags),
+                        shaping: Shaping::Advanced,
+                        ..canvas::Text::default()
+                    });
+                }
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn draw_cursor(
+    frame: &mut Frame,
+    shape: CursorShape,
+    position: Point,
+    cell: Size,
+    cursor_color: Rgb,
+    metrics: CellMetrics,
+) {
+    let fill = color(cursor_color);
+    let thin = (metrics.font_size / 8.0).max(1.0).round();
+    match shape {
+        CursorShape::Block => frame.fill_rectangle(position, cell, fill),
+        CursorShape::Beam => frame.fill_rectangle(position, Size::new(thin, cell.height), fill),
+        CursorShape::Underline => frame.fill_rectangle(
+            Point::new(position.x, position.y + cell.height - thin),
+            Size::new(cell.width, thin),
+            fill,
+        ),
+        CursorShape::HollowBlock => {
+            let (x, y, w, h) = (position.x, position.y, cell.width, cell.height);
+            frame.fill_rectangle(Point::new(x, y), Size::new(w, thin), fill);
+            frame.fill_rectangle(Point::new(x, y + h - thin), Size::new(w, thin), fill);
+            frame.fill_rectangle(Point::new(x, y), Size::new(thin, h), fill);
+            frame.fill_rectangle(Point::new(x + w - thin, y), Size::new(thin, h), fill);
+        }
+        CursorShape::Hidden => {}
+    }
+}
+
+/// Tramo de caracteres consecutivos con el mismo estilo, dibujado de una vez.
+#[derive(Default)]
+struct TextRun {
+    text: String,
+    row: i32,
+    next_column: usize,
+    position: Point,
+    fg: Option<Rgb>,
+    font: Font,
+}
+
+impl TextRun {
+    fn continues(&self, row: i32, column: usize, fg: Rgb, font: Font) -> bool {
+        !self.text.is_empty()
+            && self.row == row
+            && self.next_column == column
+            && self.fg == Some(fg)
+            && self.font == font
+    }
+
+    fn start(&mut self, row: i32, column: usize, position: Point, fg: Rgb, font: Font) {
+        self.row = row;
+        self.next_column = column;
+        self.position = position;
+        self.fg = Some(fg);
+        self.font = font;
+    }
+
+    fn push(&mut self, c: char, zerowidth: Option<&[char]>) {
+        self.text.push(c);
+        if let Some(extra) = zerowidth {
+            self.text.extend(extra);
+        }
+        self.next_column += 1;
+    }
+
+    fn flush(&mut self, frame: &mut Frame, metrics: CellMetrics) {
+        if self.text.is_empty() {
+            return;
+        }
+        let Some(fg) = self.fg else {
+            self.text.clear();
+            return;
+        };
+        frame.fill_text(canvas::Text {
+            content: std::mem::take(&mut self.text),
+            position: self.position,
+            color: color(fg),
+            size: Pixels(metrics.font_size),
+            line_height: LineHeight::Absolute(Pixels(metrics.height)),
+            font: self.font,
+            shaping: Shaping::Advanced,
+            ..canvas::Text::default()
+        });
+    }
+}
+
+fn cell_font(base: Font, flags: Flags) -> Font {
+    Font {
+        weight: if flags.contains(Flags::BOLD) {
+            Weight::Bold
+        } else {
+            base.weight
+        },
+        style: if flags.contains(Flags::ITALIC) {
+            Style::Italic
+        } else {
+            base.style
+        },
+        ..base
+    }
+}
+
+pub fn color(rgb: Rgb) -> Color {
+    Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}

@@ -7,7 +7,7 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 1.**
+**Hito activo: Hito 1** (implementado; pendiente de cerrar).
 
 ## Hitos
 
@@ -51,7 +51,7 @@ Decidido:
 | Emulación del terminal + PTY | **`alacritty_terminal`** | Grid, scrollback, cursor, colores, parsing VT/ANSI y lanzamiento de la shell en un PTY (`alacritty_terminal::tty`). No usar `portable-pty` ni `vte` por separado. |
 | Configuración y temas | **`serde`** + **`toml`** | Estructura de configuración central deserializada desde TOML (`~/.config/termita/`). Base de los temas del Hito 4. |
 
-Apoyo: `anyhow`/`thiserror` (errores), `tracing` (logs).
+Apoyo: `anyhow` (errores), `tracing` + `tracing-subscriber` (logs), `directories` (ruta de configuración), `futures` (canal asíncrono sesión → UI, sin depender de `iced` en `session`).
 
 Notas:
 - El widget de terminal se escribe sobre `alacritty_terminal` dentro de Termita. Crates como `iced_term` pueden servir de referencia, pero no se añaden como dependencia sin consultarlo.
@@ -59,6 +59,25 @@ Notas:
 - Dependencias previstas para hitos futuros (no añadir antes de tiempo): `ignore` + `notify` (Hito 3); `mlua` o `wasmtime` para plugins con lógica (Hito 4).
 - Cualquier otra dependencia nueva: propónla y justifícala antes de añadirla.
 - Las APIs de `iced` y `alacritty_terminal` cambian entre versiones: consulta la documentación de la versión fijada en `Cargo.toml`, no supongas la API de memoria.
+
+## Estructura del código
+
+| Módulo | Responsabilidad | ¿Depende de `iced`? |
+|---|---|---|
+| `src/main.rs` | Arranque: logs, carga de configuración, construcción de la aplicación `iced`. | Sí |
+| `src/app.rs` | Estado de la ventana (`Termita` → `Tab` → `Session`), `Message`, `update`, `view`, suscripciones (teclado, ratón, eventos de sesión). | Sí |
+| `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, cursor) y publica `Resized` cuando cambia su tamaño. `CellMetrics` mide la celda de la fuente. | Sí |
+| `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
+| `src/input.rs` | Teclas de `iced` → bytes xterm (flechas, modo cursor de aplicación, Ctrl/Alt, F1–F12) y pegado con bracketed paste. | Solo tipos de teclado |
+| `src/colors.rs` | Resolución de colores (con nombre, 256, RGB, atributos inverso/negrita/dim) contra la paleta de la configuración. | No |
+| `src/config.rs` | `Config` desde `~/.config/termita/config.toml` con `serde`; valores por defecto para todo. | No |
+
+## Probar en la ventana real
+
+El entorno de desarrollo es Linux con Hyprland (Wayland). Para comprobar cambios visuales sin intervención:
+- Lanzar `target/debug/termita` en segundo plano y localizar la ventana con `hyprctl clients -j`.
+- Enviar teclas: `hyprctl dispatch 'hl.dsp.send_shortcut({ mods = "", key = "l", window = "address:0x…" })'` (Hyprland usa sintaxis Lua en `dispatch`).
+- Capturar solo esa ventana con `grim -g "X,Y WxH" target/shots/N.png` (Hyprland puede redimensionar la ventana al tilearla: consulta la geometría justo antes de capturar).
 
 ## Comandos
 
@@ -73,6 +92,6 @@ cargo fmt            # formatear
 ## Convenciones
 
 - Código formateado con `cargo fmt` y sin warnings de `cargo clippy`.
-- Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`/`thiserror`).
+- Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`).
 - Tests unitarios para la lógica que no depende de la ventana (parsing, estado del terminal, árbol de carpetas, carga de plugins).
 - Mantener actualizada la hoja de ruta del `README.md` al completar tareas de un hito.
