@@ -11,6 +11,15 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - Explorador de archivos integrado en un panel lateral.
 - Extensible mediante plugins (temas y ajustes de la terminal).
 
+## Stack técnico
+
+| Capa | Tecnología |
+|---|---|
+| Lenguaje | [Rust](https://www.rust-lang.org/) |
+| Interfaz, ventanas y renderizado | [`iced`](https://github.com/iced-rs/iced) |
+| Emulación del terminal y PTY | [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) |
+| Configuración y temas | [`serde`](https://serde.rs/) + [`toml`](https://crates.io/crates/toml) |
+
 ## Hoja de ruta
 
 ### Hito 1 — Ventana con consola funcional

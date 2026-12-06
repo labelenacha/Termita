@@ -43,14 +43,22 @@ Diseña el Hito 1 pensando en los siguientes, sin implementarlos todavía:
 
 ## Stack técnico
 
-Aún por decidir. Propón y justifica las dependencias antes de añadirlas. Candidatos razonables:
+Decidido:
 
-- PTY: `portable-pty`.
-- Parsing de secuencias de escape VT/ANSI: `vte` (o `alacritty_terminal` para el estado completo del terminal).
-- Ventanas y eventos: `winit`.
-- Renderizado/UI: `wgpu` + renderizado de texto propio, o un framework de UI como `egui`/`iced` si simplifica pestañas y paneles.
+| Capa | Tecnología | Uso |
+|---|---|---|
+| UI, ventanas y eventos | **`iced`** | Ventanas (incluido multi-ventana para el Hito 2), layout con paneles (Hito 3), renderizado por GPU. Arquitectura Elm: estado → `Message` → `update` → `view`. |
+| Emulación del terminal + PTY | **`alacritty_terminal`** | Grid, scrollback, cursor, colores, parsing VT/ANSI y lanzamiento de la shell en un PTY (`alacritty_terminal::tty`). No usar `portable-pty` ni `vte` por separado. |
+| Configuración y temas | **`serde`** + **`toml`** | Estructura de configuración central deserializada desde TOML (`~/.config/termita/`). Base de los temas del Hito 4. |
 
-Cuando se fije una decisión, actualiza esta sección.
+Apoyo: `anyhow`/`thiserror` (errores), `tracing` (logs).
+
+Notas:
+- El widget de terminal se escribe sobre `alacritty_terminal` dentro de Termita. Crates como `iced_term` pueden servir de referencia, pero no se añaden como dependencia sin consultarlo.
+- La sesión (`Term` de alacritty + PTY + hilo de lectura) vive fuera de la vista de `iced` y se comunica con la UI mediante mensajes/suscripciones.
+- Dependencias previstas para hitos futuros (no añadir antes de tiempo): `ignore` + `notify` (Hito 3); `mlua` o `wasmtime` para plugins con lógica (Hito 4).
+- Cualquier otra dependencia nueva: propónla y justifícala antes de añadirla.
+- Las APIs de `iced` y `alacritty_terminal` cambian entre versiones: consulta la documentación de la versión fijada en `Cargo.toml`, no supongas la API de memoria.
 
 ## Comandos
 
