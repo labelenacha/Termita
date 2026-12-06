@@ -14,7 +14,7 @@ use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
-use crate::session::Session;
+use crate::session::{Session, SessionId};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,14 +57,16 @@ pub struct TerminalView<'a, Message> {
     pub session: &'a Session,
     pub scheme: &'a ColorScheme,
     pub metrics: CellMetrics,
-    /// Mensaje a publicar cuando cambia el tamaño del área del terminal.
-    pub on_resize: fn(Size) -> Message,
+    /// Mensaje a publicar cuando cambia el tamaño del área del terminal o la
+    /// sesión mostrada (p. ej. al cambiar de pestaña o mover una pestaña a
+    /// otra ventana).
+    pub on_resize: fn(SessionId, Size) -> Message,
 }
 
 /// Estado interno del widget entre frames.
 #[derive(Default)]
 pub struct ViewState {
-    last_size: Option<Size>,
+    last: Option<(SessionId, Size)>,
 }
 
 impl<Message> Program<Message> for TerminalView<'_, Message> {
@@ -79,10 +81,10 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
     ) -> Option<Action<Message>> {
         // Cualquier evento (incluido el de redibujado) sirve para detectar
         // que el layout cambió el tamaño del widget.
-        let size = bounds.size();
-        if state.last_size != Some(size) {
-            state.last_size = Some(size);
-            return Some(Action::publish((self.on_resize)(size)));
+        let current = (self.session.id(), bounds.size());
+        if state.last != Some(current) {
+            state.last = Some(current);
+            return Some(Action::publish((self.on_resize)(current.0, current.1)));
         }
         None
     }

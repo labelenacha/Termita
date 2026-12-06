@@ -108,6 +108,8 @@ pub struct SessionOptions {
 /// Una shell corriendo en un PTY.
 pub struct Session {
     id: SessionId,
+    /// PID del proceso de la shell.
+    pid: u32,
     term: Arc<FairMutex<Term<EventProxy>>>,
     notifier: Notifier,
     size: TerminalSize,
@@ -148,6 +150,7 @@ impl Session {
         };
         let pty = tty::new(&pty_options, size.window_size(), id.0)
             .context("no se pudo crear el PTY ni lanzar la shell")?;
+        let pid = pty.child().id();
 
         let event_loop = EventLoop::new(term.clone(), proxy.clone(), pty, true, false)
             .context("no se pudo crear el bucle de eventos del PTY")?;
@@ -158,6 +161,7 @@ impl Session {
 
         Ok(Self {
             id,
+            pid,
             term,
             notifier: Notifier(channel),
             size,
@@ -168,6 +172,18 @@ impl Session {
 
     pub fn id(&self) -> SessionId {
         self.id
+    }
+
+    /// Directorio de trabajo actual de la shell, si se puede averiguar.
+    pub fn working_directory(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 
     pub fn size(&self) -> TerminalSize {
@@ -356,6 +372,18 @@ mod tests {
         let session = Session::spawn(options, size()).unwrap();
         session.write("echo $((6 * 7))\n");
         assert!(wait_for(&session, "42"), "{}", session.visible_text());
+    }
+
+    #[test]
+    fn conoce_el_directorio_de_trabajo_de_la_shell() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let options = SessionOptions {
+            shell: Some(("/bin/sh".into(), vec![])),
+            working_directory: Some(dir.clone()),
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        assert_eq!(session.working_directory(), Some(dir));
     }
 
     #[test]

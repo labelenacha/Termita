@@ -7,18 +7,18 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 1** (implementado; pendiente de cerrar).
+**Hito activo: Hito 2** (implementado; pendiente de cerrar). Hito 1 completado.
 
 ## Hitos
 
-### Hito 1 — Ventana con consola funcional (ACTIVO)
+### Hito 1 — Ventana con consola funcional (COMPLETADO)
 - Abrir una ventana nativa.
 - Lanzar la shell del usuario (`$SHELL`) dentro de un PTY.
 - Renderizar la salida de la shell en la ventana e interpretar las secuencias de escape básicas.
 - Enviar la entrada del teclado al PTY.
 - Criterio de aceptación: se pueden ejecutar comandos básicos (`ls`, `cd`, `echo`, `cat`) y ver su salida correctamente.
 
-### Hito 2 — Pestañas
+### Hito 2 — Pestañas (ACTIVO)
 - Varias pestañas por ventana, cada una con su propia sesión de shell/PTY independiente.
 - Crear, cambiar y cerrar pestañas.
 - Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
@@ -64,8 +64,10 @@ Notas:
 
 | Módulo | Responsabilidad | ¿Depende de `iced`? |
 |---|---|---|
-| `src/main.rs` | Arranque: logs, carga de configuración, construcción de la aplicación `iced`. | Sí |
-| `src/app.rs` | Estado de la ventana (`Termita` → `Tab` → `Session`), `Message`, `update`, `view`, suscripciones (teclado, ratón, eventos de sesión). | Sí |
+| `src/main.rs` | Arranque: logs, carga de configuración, `iced::daemon` (multiventana; sale al cerrar la última ventana). | Sí |
+| `src/app.rs` | Estado global: `sessions` (todas las sesiones, independientes de las ventanas) + `Workspace` + estado de UI por ventana. `Message`, `update`, `view(window)`, atajos, arrastre de pestañas, suscripciones (teclado, ratón, cierre de ventanas, una por sesión). | Sí |
+| `src/workspace.rs` | Modelo puro ventanas → pestañas (`Workspace<W, T>`): añadir, seleccionar, ciclar, cerrar, sacar a otra ventana. Mover una pestaña solo mueve su `SessionId`. | No |
+| `src/tab_bar.rs` | Barra de pestañas (clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
 | `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, cursor) y publica `Resized` cuando cambia su tamaño. `CellMetrics` mide la celda de la fuente. | Sí |
 | `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
 | `src/input.rs` | Teclas de `iced` → bytes xterm (flechas, modo cursor de aplicación, Ctrl/Alt, F1–F12) y pegado con bracketed paste. | Solo tipos de teclado |
@@ -78,6 +80,8 @@ El entorno de desarrollo es Linux con Hyprland (Wayland). Para comprobar cambios
 - Lanzar `target/debug/termita` en segundo plano y localizar la ventana con `hyprctl clients -j`.
 - Enviar teclas: `hyprctl dispatch 'hl.dsp.send_shortcut({ mods = "", key = "l", window = "address:0x…" })'` (Hyprland usa sintaxis Lua en `dispatch`).
 - Capturar solo esa ventana con `grim -g "X,Y WxH" target/shots/N.png` (Hyprland puede redimensionar la ventana al tilearla: consulta la geometría justo antes de capturar).
+- Las ventanas de Termita tienen la clase `termita` (`application_id`), útil para filtrar en `hyprctl clients -j`.
+- `hyprctl` no puede simular clics ni arrastres: las interacciones con ratón (barra de pestañas, arrastrar una pestaña fuera) hay que pedir al usuario que las pruebe.
 
 ## Comandos
 

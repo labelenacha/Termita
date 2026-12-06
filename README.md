@@ -2,7 +2,7 @@
 
 Termita es un emulador de terminal de uso personal, escrito en Rust.
 
-> **Estado:** en desarrollo temprano. Trabajando en el **Hito 1**.
+> **Estado:** en desarrollo temprano. Hitos 1 y 2 implementados.
 
 ## Objetivos
 
@@ -30,9 +30,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Poder ejecutar comandos básicos (`ls`, `cd`, `echo`, `cat`, etc.).
 
 ### Hito 2 — Pestañas
-- [ ] Añadir nuevas pestañas dentro de la misma ventana, cada una con su propia sesión de shell.
-- [ ] Cambiar entre pestañas y cerrarlas.
-- [ ] Sacar una pestaña de la ventana para crear una ventana nueva con esa pestaña, manteniendo su sesión activa.
+- [x] Añadir nuevas pestañas dentro de la misma ventana, cada una con su propia sesión de shell.
+- [x] Cambiar entre pestañas y cerrarlas.
+- [x] Sacar una pestaña de la ventana para crear una ventana nueva con esa pestaña, manteniendo su sesión activa.
 
 ### Hito 3 — Panel lateral de carpetas
 - [ ] Panel lateral izquierdo con la vista de carpetas.
@@ -60,11 +60,25 @@ cargo run
 
 | Atajo | Acción |
 |---|---|
+| `Ctrl+Shift+T` | Nueva pestaña (en el directorio de la pestaña activa) |
+| `Ctrl+Shift+W` | Cerrar la pestaña activa |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Pestaña siguiente / anterior |
+| `Ctrl+AvPág` / `Ctrl+RePág` | Pestaña siguiente / anterior |
+| `Alt+1` … `Alt+9` | Ir a la pestaña N |
+| `Ctrl+Shift+D` | Sacar la pestaña activa a una ventana nueva |
+| `Ctrl+Shift+N` | Nueva ventana |
 | `Ctrl+Shift+V` | Pegar desde el portapapeles |
 | `Shift+RePág` / `Shift+AvPág` | Desplazarse por el historial |
 | Rueda del ratón | Desplazarse por el historial |
 
-La ventana se cierra cuando termina la shell (por ejemplo, con `exit`).
+Con el ratón, en la barra de pestañas:
+
+- **Clic** en una pestaña: activarla. **`+`**: nueva pestaña.
+- **Arrastrar una pestaña y soltarla fuera de la ventana**: sacarla a una ventana nueva.
+- **Clic derecho**: sacarla a una ventana nueva.
+- **Clic central** o **`×`**: cerrarla.
+
+Al sacar una pestaña, su shell sigue en marcha con todo su historial. Una pestaña se cierra cuando termina su shell (por ejemplo, con `exit`); una ventana, cuando se queda sin pestañas; y Termita, al cerrarse la última ventana.
 
 ## Configuración
 

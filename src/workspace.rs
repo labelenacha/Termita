@@ -1,0 +1,259 @@
+//! Modelo de ventanas y pestañas, sin dependencias de la interfaz.
+//!
+//! Cada ventana tiene una lista ordenada de pestañas y una pestaña activa.
+//! Una pestaña se identifica por un `T` (en la aplicación, el `SessionId` de
+//! su sesión), de modo que mover una pestaña entre ventanas solo mueve su
+//! identificador: la sesión sigue viva y no se reinicia.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowTabs<T> {
+    tabs: Vec<T>,
+    active: usize,
+}
+
+impl<T: Copy + PartialEq> WindowTabs<T> {
+    pub fn tabs(&self) -> &[T] {
+        &self.tabs
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn active(&self) -> Option<T> {
+        self.tabs.get(self.active).copied()
+    }
+}
+
+/// Resultado de quitar una pestaña.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed<W> {
+    /// Ventana a la que pertenecía la pestaña.
+    pub window: W,
+    /// La ventana se quedó sin pestañas (y se ha quitado del modelo).
+    pub window_closed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Workspace<W, T> {
+    windows: BTreeMap<W, WindowTabs<T>>,
+}
+
+impl<W, T> Default for Workspace<W, T> {
+    fn default() -> Self {
+        Self {
+            windows: BTreeMap::new(),
+        }
+    }
+}
+
+impl<W: Copy + Ord, T: Copy + PartialEq> Workspace<W, T> {
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    pub fn window(&self, window: W) -> Option<&WindowTabs<T>> {
+        self.windows.get(&window)
+    }
+
+    #[cfg(test)]
+    pub fn windows(&self) -> impl Iterator<Item = W> + '_ {
+        self.windows.keys().copied()
+    }
+
+    /// Pestaña activa de una ventana.
+    pub fn active_tab(&self, window: W) -> Option<T> {
+        self.windows.get(&window).and_then(WindowTabs::active)
+    }
+
+    /// Ventana que contiene una pestaña.
+    pub fn window_of(&self, tab: T) -> Option<W> {
+        self.windows
+            .iter()
+            .find(|(_, w)| w.tabs.contains(&tab))
+            .map(|(id, _)| *id)
+    }
+
+    /// Registra una ventana nueva con una primera pestaña.
+    pub fn open_window(&mut self, window: W, tab: T) {
+        self.windows.insert(
+            window,
+            WindowTabs {
+                tabs: vec![tab],
+                active: 0,
+            },
+        );
+    }
+
+    /// Añade una pestaña al final de una ventana y la activa.
+    /// Devuelve `false` si la ventana no existe.
+    pub fn add_tab(&mut self, window: W, tab: T) -> bool {
+        let Some(w) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        w.tabs.push(tab);
+        w.active = w.tabs.len() - 1;
+        true
+    }
+
+    /// Activa la pestaña en la posición `index` de una ventana.
+    pub fn select(&mut self, window: W, index: usize) {
+        if let Some(w) = self.windows.get_mut(&window)
+            && index < w.tabs.len()
+        {
+            w.active = index;
+        }
+    }
+
+    /// Activa una pestaña concreta, esté en la ventana que esté.
+    pub fn select_tab(&mut self, tab: T) {
+        for w in self.windows.values_mut() {
+            if let Some(index) = w.tabs.iter().position(|t| *t == tab) {
+                w.active = index;
+            }
+        }
+    }
+
+    /// Avanza (`delta` > 0) o retrocede la pestaña activa, de forma circular.
+    pub fn cycle(&mut self, window: W, delta: isize) {
+        if let Some(w) = self.windows.get_mut(&window)
+            && !w.tabs.is_empty()
+        {
+            let len = w.tabs.len() as isize;
+            w.active = (w.active as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    /// Quita una pestaña. Si era la última de su ventana, quita también la ventana.
+    pub fn remove_tab(&mut self, tab: T) -> Option<Removed<W>> {
+        let window = self.window_of(tab)?;
+        let w = self.windows.get_mut(&window)?;
+        let index = w.tabs.iter().position(|t| *t == tab)?;
+        w.tabs.remove(index);
+
+        if w.tabs.is_empty() {
+            self.windows.remove(&window);
+            return Some(Removed {
+                window,
+                window_closed: true,
+            });
+        }
+
+        // Mantener activa la misma pestaña si seguía existiendo, o la vecina.
+        if index < w.active || w.active >= w.tabs.len() {
+            w.active = w.active.saturating_sub(1);
+        }
+        Some(Removed {
+            window,
+            window_closed: false,
+        })
+    }
+
+    /// Quita una ventana y devuelve sus pestañas.
+    pub fn remove_window(&mut self, window: W) -> Vec<T> {
+        self.windows
+            .remove(&window)
+            .map(|w| w.tabs)
+            .unwrap_or_default()
+    }
+
+    /// Se puede sacar una pestaña a otra ventana si no es la única de la suya.
+    pub fn can_detach(&self, tab: T) -> bool {
+        self.window_of(tab)
+            .and_then(|w| self.windows.get(&w))
+            .is_some_and(|w| w.tabs.len() > 1)
+    }
+
+    /// Saca una pestaña de su ventana y la pone sola en `new_window`.
+    pub fn detach(&mut self, tab: T, new_window: W) -> bool {
+        if !self.can_detach(tab) || self.windows.contains_key(&new_window) {
+            return false;
+        }
+        self.remove_tab(tab);
+        self.open_window(new_window, tab);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace_with(tabs: &[u32]) -> Workspace<u8, u32> {
+        let mut ws = Workspace::default();
+        ws.open_window(1, tabs[0]);
+        for tab in &tabs[1..] {
+            ws.add_tab(1, *tab);
+        }
+        ws
+    }
+
+    #[test]
+    fn anadir_pestana_la_activa() {
+        let ws = workspace_with(&[10, 20, 30]);
+        assert_eq!(ws.window(1).unwrap().tabs(), &[10, 20, 30]);
+        assert_eq!(ws.active_tab(1), Some(30));
+        assert_eq!(ws.window_of(20), Some(1));
+        assert!(!workspace_with(&[10]).clone().add_tab(9, 1));
+    }
+
+    #[test]
+    fn seleccionar_y_ciclar() {
+        let mut ws = workspace_with(&[10, 20, 30]);
+        ws.select(1, 0);
+        assert_eq!(ws.active_tab(1), Some(10));
+        ws.cycle(1, -1);
+        assert_eq!(ws.active_tab(1), Some(30));
+        ws.cycle(1, 1);
+        assert_eq!(ws.active_tab(1), Some(10));
+        ws.select(1, 99);
+        assert_eq!(ws.active_tab(1), Some(10));
+        ws.select_tab(20);
+        assert_eq!(ws.active_tab(1), Some(20));
+    }
+
+    #[test]
+    fn cerrar_pestanas_mantiene_una_activa_coherente() {
+        let mut ws = workspace_with(&[10, 20, 30]);
+        ws.select(1, 1);
+
+        // Cerrar una pestaña anterior a la activa no cambia la pestaña activa.
+        ws.remove_tab(10);
+        assert_eq!(ws.active_tab(1), Some(20));
+
+        // Cerrar la activa siendo la última activa la vecina anterior.
+        ws.select_tab(30);
+        ws.remove_tab(30);
+        assert_eq!(ws.active_tab(1), Some(20));
+
+        let removed = ws.remove_tab(20).unwrap();
+        assert!(removed.window_closed);
+        assert!(ws.is_empty());
+        assert_eq!(ws.remove_tab(20), None);
+    }
+
+    #[test]
+    fn sacar_una_pestana_a_otra_ventana() {
+        let mut ws = workspace_with(&[10, 20]);
+        assert!(ws.detach(20, 2));
+        assert_eq!(ws.window(1).unwrap().tabs(), &[10]);
+        assert_eq!(ws.window(2).unwrap().tabs(), &[20]);
+        assert_eq!(ws.window_of(20), Some(2));
+
+        // La única pestaña de una ventana no se puede sacar.
+        assert!(!ws.can_detach(10));
+        assert!(!ws.detach(10, 3));
+        assert_eq!(ws.windows().count(), 2);
+    }
+
+    #[test]
+    fn cerrar_una_ventana_devuelve_sus_pestanas() {
+        let mut ws = workspace_with(&[10, 20]);
+        ws.open_window(2, 30);
+        assert_eq!(ws.remove_window(1), vec![10, 20]);
+        assert_eq!(ws.remove_window(1), Vec::<u32>::new());
+        assert_eq!(ws.windows().collect::<Vec<_>>(), vec![2]);
+    }
+}

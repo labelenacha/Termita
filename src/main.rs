@@ -5,7 +5,9 @@ mod colors;
 mod config;
 mod input;
 mod session;
+mod tab_bar;
 mod terminal_view;
+mod workspace;
 
 use app::Termita;
 use config::Config;
@@ -16,17 +18,16 @@ fn main() -> iced::Result {
         .init();
 
     let config = Config::load();
-    let window_size = (config.window.width, config.window.height);
 
-    iced::application(
-        move || Termita::new(config.clone()),
+    // `daemon` permite varias ventanas; Termita sale cuando se cierra la última.
+    iced::daemon(
+        move || Termita::boot(config.clone()),
         Termita::update,
         Termita::view,
     )
     .title(Termita::title)
     .subscription(Termita::subscription)
     .theme(Termita::theme)
-    .window_size(window_size)
     .antialiasing(true)
     .run()
 }
