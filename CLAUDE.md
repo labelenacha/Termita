@@ -1,0 +1,70 @@
+# CLAUDE.md
+
+Guía para Claude Code al trabajar en este repositorio.
+
+## Proyecto
+
+**Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
+El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
+
+**Hito activo: Hito 1.**
+
+## Hitos
+
+### Hito 1 — Ventana con consola funcional (ACTIVO)
+- Abrir una ventana nativa.
+- Lanzar la shell del usuario (`$SHELL`) dentro de un PTY.
+- Renderizar la salida de la shell en la ventana e interpretar las secuencias de escape básicas.
+- Enviar la entrada del teclado al PTY.
+- Criterio de aceptación: se pueden ejecutar comandos básicos (`ls`, `cd`, `echo`, `cat`) y ver su salida correctamente.
+
+### Hito 2 — Pestañas
+- Varias pestañas por ventana, cada una con su propia sesión de shell/PTY independiente.
+- Crear, cambiar y cerrar pestañas.
+- Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
+
+### Hito 3 — Panel lateral de carpetas
+- Panel lateral izquierdo con la estructura del directorio/proyecto actual en forma de árbol.
+- Carpetas expandibles/colapsables.
+- El árbol sigue al directorio de trabajo de la pestaña activa.
+
+### Hito 4 — Plugins
+- Sistema de plugins para extender la terminal.
+- Plugins iniciales: temas (colores, fuentes) y ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
+
+## Principios de arquitectura
+
+Diseña el Hito 1 pensando en los siguientes, sin implementarlos todavía:
+
+- **Separar sesión de vista:** la sesión de terminal (PTY + estado del grid/buffer) debe ser independiente de la ventana que la muestra. Esto es lo que permite en el Hito 2 mover una pestaña a otra ventana.
+- **Ventana → pestañas → sesión:** una ventana contiene una lista de pestañas; cada pestaña referencia una sesión.
+- **Layout con paneles:** la ventana debe poder alojar en el futuro un panel lateral (Hito 3) junto al área de terminal.
+- **Configuración centralizada:** colores, fuentes y opciones visuales en una estructura de configuración, no codificados en el renderizado, para que los temas/plugins (Hito 4) puedan modificarlos.
+
+## Stack técnico
+
+Aún por decidir. Propón y justifica las dependencias antes de añadirlas. Candidatos razonables:
+
+- PTY: `portable-pty`.
+- Parsing de secuencias de escape VT/ANSI: `vte` (o `alacritty_terminal` para el estado completo del terminal).
+- Ventanas y eventos: `winit`.
+- Renderizado/UI: `wgpu` + renderizado de texto propio, o un framework de UI como `egui`/`iced` si simplifica pestañas y paneles.
+
+Cuando se fije una decisión, actualiza esta sección.
+
+## Comandos
+
+```sh
+cargo build          # compilar
+cargo run            # ejecutar
+cargo test           # tests
+cargo clippy -- -D warnings   # lint
+cargo fmt            # formatear
+```
+
+## Convenciones
+
+- Código formateado con `cargo fmt` y sin warnings de `cargo clippy`.
+- Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`/`thiserror`).
+- Tests unitarios para la lógica que no depende de la ventana (parsing, estado del terminal, árbol de carpetas, carga de plugins).
+- Mantener actualizada la hoja de ruta del `README.md` al completar tareas de un hito.
