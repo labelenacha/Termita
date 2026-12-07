@@ -7,7 +7,7 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 2** (implementado; pendiente de cerrar). Hito 1 completado.
+**Hito activo: Hito 3** (implementado; pendiente de cerrar). Hitos 1 y 2 completados.
 
 ## Hitos
 
@@ -18,17 +18,23 @@ El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no 
 - Enviar la entrada del teclado al PTY.
 - Criterio de aceptación: se pueden ejecutar comandos básicos (`ls`, `cd`, `echo`, `cat`) y ver su salida correctamente.
 
-### Hito 2 — Pestañas (ACTIVO)
+### Hito 2 — Pestañas (COMPLETADO)
 - Varias pestañas por ventana, cada una con su propia sesión de shell/PTY independiente.
 - Crear, cambiar y cerrar pestañas.
 - Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
 
-### Hito 3 — Panel lateral de carpetas
+### Hito 3 — Selección de texto y portapapeles (ACTIVO)
+- Seleccionar texto con el ratón: arrastrar (carácter a carácter), doble clic (palabra), triple clic (línea). La selección vive en el `Term` de alacritty (coordenadas del grid), así que sobrevive al desplazamiento por el historial.
+- `Ctrl+Shift+C` copia la selección al portapapeles; `Ctrl+Shift+V` pega (con bracketed paste si la shell lo pide).
+- Al terminar de seleccionar, el texto va también a la selección primaria (convención de Linux).
+- Escribir en el terminal descarta la selección.
+
+### Hito 4 — Panel lateral de carpetas
 - Panel lateral izquierdo con la estructura del directorio/proyecto actual en forma de árbol.
 - Carpetas expandibles/colapsables.
 - El árbol sigue al directorio de trabajo de la pestaña activa.
 
-### Hito 4 — Plugins
+### Hito 5 — Plugins
 - Sistema de plugins para extender la terminal.
 - Plugins iniciales: temas (colores, fuentes) y ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
 
@@ -38,8 +44,8 @@ Diseña el Hito 1 pensando en los siguientes, sin implementarlos todavía:
 
 - **Separar sesión de vista:** la sesión de terminal (PTY + estado del grid/buffer) debe ser independiente de la ventana que la muestra. Esto es lo que permite en el Hito 2 mover una pestaña a otra ventana.
 - **Ventana → pestañas → sesión:** una ventana contiene una lista de pestañas; cada pestaña referencia una sesión.
-- **Layout con paneles:** la ventana debe poder alojar en el futuro un panel lateral (Hito 3) junto al área de terminal.
-- **Configuración centralizada:** colores, fuentes y opciones visuales en una estructura de configuración, no codificados en el renderizado, para que los temas/plugins (Hito 4) puedan modificarlos.
+- **Layout con paneles:** la ventana debe poder alojar en el futuro un panel lateral (Hito 4) junto al área de terminal.
+- **Configuración centralizada:** colores, fuentes y opciones visuales en una estructura de configuración, no codificados en el renderizado, para que los temas/plugins (Hito 5) puedan modificarlos.
 
 ## Stack técnico
 
@@ -47,16 +53,16 @@ Decidido:
 
 | Capa | Tecnología | Uso |
 |---|---|---|
-| UI, ventanas y eventos | **`iced`** | Ventanas (incluido multi-ventana para el Hito 2), layout con paneles (Hito 3), renderizado por GPU. Arquitectura Elm: estado → `Message` → `update` → `view`. |
+| UI, ventanas y eventos | **`iced`** | Ventanas (incluido multi-ventana para el Hito 2), layout con paneles (Hito 4), renderizado por GPU. Arquitectura Elm: estado → `Message` → `update` → `view`. |
 | Emulación del terminal + PTY | **`alacritty_terminal`** | Grid, scrollback, cursor, colores, parsing VT/ANSI y lanzamiento de la shell en un PTY (`alacritty_terminal::tty`). No usar `portable-pty` ni `vte` por separado. |
-| Configuración y temas | **`serde`** + **`toml`** | Estructura de configuración central deserializada desde TOML (`~/.config/termita/`). Base de los temas del Hito 4. |
+| Configuración y temas | **`serde`** + **`toml`** | Estructura de configuración central deserializada desde TOML (`~/.config/termita/`). Base de los temas del Hito 5. |
 
 Apoyo: `anyhow` (errores), `tracing` + `tracing-subscriber` (logs), `directories` (ruta de configuración), `futures` (canal asíncrono sesión → UI, sin depender de `iced` en `session`).
 
 Notas:
 - El widget de terminal se escribe sobre `alacritty_terminal` dentro de Termita. Crates como `iced_term` pueden servir de referencia, pero no se añaden como dependencia sin consultarlo.
 - La sesión (`Term` de alacritty + PTY + hilo de lectura) vive fuera de la vista de `iced` y se comunica con la UI mediante mensajes/suscripciones.
-- Dependencias previstas para hitos futuros (no añadir antes de tiempo): `ignore` + `notify` (Hito 3); `mlua` o `wasmtime` para plugins con lógica (Hito 4).
+- Dependencias previstas para hitos futuros (no añadir antes de tiempo): `ignore` + `notify` (Hito 4); `mlua` o `wasmtime` para plugins con lógica (Hito 5).
 - Cualquier otra dependencia nueva: propónla y justifícala antes de añadirla.
 - Las APIs de `iced` y `alacritty_terminal` cambian entre versiones: consulta la documentación de la versión fijada en `Cargo.toml`, no supongas la API de memoria.
 
@@ -68,8 +74,8 @@ Notas:
 | `src/app.rs` | Estado global: `sessions` (todas las sesiones, independientes de las ventanas) + `Workspace` + estado de UI por ventana. `Message`, `update`, `view(window)`, atajos, arrastre de pestañas, suscripciones (teclado, ratón, cierre de ventanas, una por sesión). | Sí |
 | `src/workspace.rs` | Modelo puro ventanas → pestañas (`Workspace<W, T>`): añadir, seleccionar, ciclar, cerrar, sacar a otra ventana. Mover una pestaña solo mueve su `SessionId`. | No |
 | `src/tab_bar.rs` | Barra de pestañas (clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
-| `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, cursor) y publica `Resized` cuando cambia su tamaño. `CellMetrics` mide la celda de la fuente. | Sí |
-| `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
+| `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, selección, cursor), publica `Resized` cuando cambia su tamaño o la sesión mostrada, y traduce el ratón en `SelectionEvent` (clic/doble/triple, arrastre). `CellMetrics` mide la celda de la fuente. | Sí |
+| `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Selección en coordenadas de pantalla (`ViewportCell`) convertida a coordenadas del grid; directorio de trabajo de la shell (`/proc/<pid>/cwd`). Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
 | `src/input.rs` | Teclas de `iced` → bytes xterm (flechas, modo cursor de aplicación, Ctrl/Alt, F1–F12) y pegado con bracketed paste. | Solo tipos de teclado |
 | `src/colors.rs` | Resolución de colores (con nombre, 256, RGB, atributos inverso/negrita/dim) contra la paleta de la configuración. | No |
 | `src/config.rs` | `Config` desde `~/.config/termita/config.toml` con `serde`; valores por defecto para todo. | No |
@@ -81,7 +87,8 @@ El entorno de desarrollo es Linux con Hyprland (Wayland). Para comprobar cambios
 - Enviar teclas: `hyprctl dispatch 'hl.dsp.send_shortcut({ mods = "", key = "l", window = "address:0x…" })'` (Hyprland usa sintaxis Lua en `dispatch`).
 - Capturar solo esa ventana con `grim -g "X,Y WxH" target/shots/N.png` (Hyprland puede redimensionar la ventana al tilearla: consulta la geometría justo antes de capturar).
 - Las ventanas de Termita tienen la clase `termita` (`application_id`), útil para filtrar en `hyprctl clients -j`.
-- `hyprctl` no puede simular clics ni arrastres: las interacciones con ratón (barra de pestañas, arrastrar una pestaña fuera) hay que pedir al usuario que las pruebe.
+- `hyprctl` no puede simular clics ni arrastres: las interacciones con ratón (barra de pestañas, arrastrar una pestaña fuera, seleccionar texto) hay que pedir al usuario que las pruebe.
+- El portapapeles de Wayland solo se entrega a la ventana con foco: para probar el pegado, enfoca la ventana con `hyprctl dispatch 'hl.dsp.focus({ window = "address:0x…" })'`, guarda antes el portapapeles del usuario (`wl-paste -n`) y restáuralo después (`wl-copy`), y devuelve el foco a la ventana que lo tenía.
 
 ## Comandos
 

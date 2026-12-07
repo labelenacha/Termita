@@ -1,7 +1,7 @@
 //! Configuración central de Termita.
 //!
 //! Toda opción visual (fuente, colores, márgenes) vive aquí y no en el
-//! renderizado, para que los temas/plugins del Hito 4 puedan modificarla.
+//! renderizado, para que los temas/plugins del Hito 5 puedan modificarla.
 //! Se lee de `~/.config/termita/config.toml`; cualquier campo ausente toma su
 //! valor por defecto.
 
@@ -78,6 +78,10 @@ pub struct ColorScheme {
     pub foreground: Rgb,
     pub background: Rgb,
     pub cursor: Rgb,
+    /// Fondo del texto seleccionado.
+    pub selection_background: Rgb,
+    /// Color del texto seleccionado. Si se omite, se mantiene el de cada celda.
+    pub selection_foreground: Option<Rgb>,
     /// Colores ANSI 0–7.
     pub normal: [Rgb; 8],
     /// Colores ANSI 8–15.
@@ -91,6 +95,8 @@ impl Default for ColorScheme {
             foreground: rgb(0xd8dee9),
             background: rgb(0x1e2128),
             cursor: rgb(0xe5c07b),
+            selection_background: rgb(0x3e4a5e),
+            selection_foreground: None,
             normal: [
                 rgb(0x282c34),
                 rgb(0xe06c75),

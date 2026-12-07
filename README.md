@@ -2,12 +2,13 @@
 
 Termita es un emulador de terminal de uso personal, escrito en Rust.
 
-> **Estado:** en desarrollo temprano. Hitos 1 y 2 implementados.
+> **Estado:** en desarrollo temprano. Hitos 1, 2 y 3 implementados.
 
 ## Objetivos
 
 - Una terminal gráfica ligera y rápida para uso diario.
 - Gestión de pestañas flexible: pestañas que se pueden separar en ventanas nuevas.
+- Selección de texto con el ratón y portapapeles.
 - Explorador de archivos integrado en un panel lateral.
 - Extensible mediante plugins (temas y ajustes de la terminal).
 
@@ -34,12 +35,17 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Cambiar entre pestañas y cerrarlas.
 - [x] Sacar una pestaña de la ventana para crear una ventana nueva con esa pestaña, manteniendo su sesión activa.
 
-### Hito 3 — Panel lateral de carpetas
+### Hito 3 — Selección de texto y portapapeles
+- [x] Seleccionar texto con el ratón (arrastrar; doble clic: palabra; triple clic: línea).
+- [x] Copiar la selección con `Ctrl+Shift+C`.
+- [x] Pegar con `Ctrl+Shift+V`.
+
+### Hito 4 — Panel lateral de carpetas
 - [ ] Panel lateral izquierdo con la vista de carpetas.
 - [ ] Mostrar la estructura del proyecto/directorio actual como un árbol (expandir y colapsar carpetas).
 - [ ] Mantener el árbol sincronizado con el directorio de trabajo de la pestaña activa.
 
-### Hito 4 — Plugins
+### Hito 5 — Plugins
 - [ ] Sistema de plugins para extender la terminal.
 - [ ] Plugins iniciales básicos:
   - [ ] Temas (colores, fuentes).
@@ -67,9 +73,16 @@ cargo run
 | `Alt+1` … `Alt+9` | Ir a la pestaña N |
 | `Ctrl+Shift+D` | Sacar la pestaña activa a una ventana nueva |
 | `Ctrl+Shift+N` | Nueva ventana |
+| `Ctrl+Shift+C` | Copiar el texto seleccionado |
 | `Ctrl+Shift+V` | Pegar desde el portapapeles |
 | `Shift+RePág` / `Shift+AvPág` | Desplazarse por el historial |
 | Rueda del ratón | Desplazarse por el historial |
+
+Con el ratón, en el terminal:
+
+- **Arrastrar**: seleccionar texto. **Doble clic**: seleccionar una palabra. **Triple clic**: seleccionar una línea.
+- Lo seleccionado también va a la selección primaria de Linux (se puede pegar con clic central en otras aplicaciones).
+- Escribir en el terminal descarta la selección.
 
 Con el ratón, en la barra de pestañas:
 
@@ -100,6 +113,8 @@ padding = 8.0
 foreground = "#d8dee9"
 background = "#1e2128"
 cursor = "#e5c07b"
+selection_background = "#3e4a5e"
+# selection_foreground = "#ffffff"   # si se omite, el texto conserva su color
 normal = ["#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"]
 bright = ["#5c6370", "#ef7f88", "#b5e08f", "#f0d197", "#82c4ff", "#db97ef", "#74d0dc", "#ffffff"]
 ```

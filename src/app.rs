@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::input;
 use crate::session::{Session, SessionEvent, SessionId, SessionOptions, TerminalSize};
 use crate::tab_bar::{self, TabLabel};
-use crate::terminal_view::{self, CellMetrics, TerminalView};
+use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
 use crate::workspace::Workspace;
 
 const APP_NAME: &str = "Termita";
@@ -96,6 +96,8 @@ pub enum Message {
     /// El área del terminal de una sesión cambió de tamaño.
     Resized(SessionId, Size),
     Paste(SessionId, Option<String>),
+    /// Selección de texto con el ratón en una sesión.
+    Select(SessionId, SelectionEvent),
     NewTab(window::Id),
     NewWindow(window::Id),
     CloseTab(SessionId),
@@ -214,7 +216,22 @@ impl Termita {
                     tab.session.write(input::paste_bytes(&text, bracketed));
                 }
             }
-            Message::Paste(_, None) => {}
+            Message::Paste(_, None) => tracing::debug!("pegar: el portapapeles está vacío"),
+            Message::Select(id, event) => {
+                let Some(tab) = self.sessions.get(&id) else {
+                    return Task::none();
+                };
+                match event {
+                    SelectionEvent::Start(cell, kind) => tab.session.start_selection(cell, kind),
+                    SelectionEvent::Update(cell) => tab.session.update_selection(cell),
+                    SelectionEvent::Finish => match tab.session.selected_text() {
+                        // Convención de Linux: lo seleccionado va también a la
+                        // selección primaria (pegar con clic central en otras apps).
+                        Some(text) => return iced::clipboard::write_primary(text),
+                        None => tab.session.clear_selection(),
+                    },
+                }
+            }
             Message::NewTab(window) => self.new_tab(window),
             Message::NewWindow(from) => {
                 let size = self
@@ -305,6 +322,7 @@ impl Termita {
                     scheme: &self.config.colors,
                     metrics: self.metrics,
                     on_resize: Message::Resized,
+                    on_select: Message::Select,
                 })
                 .width(Fill)
                 .height(Fill)
@@ -410,8 +428,7 @@ impl Termita {
                     "v" => Some(active.map_or_else(Task::none, |id| {
                         iced::clipboard::read().map(move |text| Message::Paste(id, text))
                     })),
-                    // Copiar necesita selección de texto, que llegará más adelante.
-                    "c" => Some(Task::none()),
+                    "c" => Some(self.copy_selection(active)),
                     _ => None,
                 };
                 if let Some(task) = task {
@@ -455,11 +472,20 @@ impl Termita {
                     .mode()
                     .contains(TermMode::APP_CURSOR);
                 if let Some(bytes) = input::key_to_bytes(key, modifiers, text, app_cursor) {
+                    // Escribir descarta la selección, como en la mayoría de terminales.
+                    tab.session.clear_selection();
                     tab.session.write(bytes);
                 }
             }
         }
         Task::none()
+    }
+
+    /// Copia al portapapeles el texto seleccionado en una pestaña.
+    fn copy_selection(&self, tab: Option<SessionId>) -> Task<Message> {
+        tab.and_then(|id| self.sessions.get(&id))
+            .and_then(|tab| tab.session.selected_text())
+            .map_or_else(Task::none, iced::clipboard::write)
     }
 
     fn new_tab(&mut self, window: window::Id) {

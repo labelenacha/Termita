@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::tty;
@@ -94,6 +96,26 @@ impl Dimensions for TerminalSize {
     fn columns(&self) -> usize {
         self.columns as usize
     }
+}
+
+/// Tipo de selección según el número de clics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    /// Un clic y arrastrar: carácter a carácter.
+    Simple,
+    /// Doble clic: palabras completas.
+    Word,
+    /// Triple clic: líneas completas.
+    Line,
+}
+
+/// Una celda en coordenadas de pantalla (fila 0 = primera fila visible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportCell {
+    pub column: usize,
+    pub row: usize,
+    /// Mitad de la celda (izquierda o derecha) donde está el puntero.
+    pub side: Side,
 }
 
 /// Opciones para lanzar una sesión.
@@ -230,6 +252,39 @@ impl Session {
         self.notifier.on_resize(size.window_size());
     }
 
+    /// Empieza una selección en una celda visible.
+    pub fn start_selection(&self, cell: ViewportCell, kind: SelectionKind) {
+        let mut term = self.term.lock();
+        let point = viewport_to_grid(&term, cell);
+        let ty = match kind {
+            SelectionKind::Simple => SelectionType::Simple,
+            SelectionKind::Word => SelectionType::Semantic,
+            SelectionKind::Line => SelectionType::Lines,
+        };
+        term.selection = Some(Selection::new(ty, point, cell.side));
+    }
+
+    /// Extiende la selección en curso hasta una celda visible.
+    pub fn update_selection(&self, cell: ViewportCell) {
+        let mut term = self.term.lock();
+        let point = viewport_to_grid(&term, cell);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, cell.side);
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+    }
+
+    /// Texto seleccionado, si hay una selección no vacía.
+    pub fn selected_text(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
     /// Desplaza la vista por el historial (positivo = hacia arriba).
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
@@ -256,6 +311,16 @@ impl Session {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// Convierte una celda visible en un punto del grid, teniendo en cuenta el
+/// desplazamiento por el historial y limitándola al tamaño del terminal.
+fn viewport_to_grid<T>(term: &Term<T>, cell: ViewportCell) -> Point {
+    let last_column = term.columns().saturating_sub(1);
+    let last_row = term.screen_lines().saturating_sub(1);
+    let row = cell.row.min(last_row) as i32;
+    let offset = term.grid().display_offset() as i32;
+    Point::new(Line(row - offset), Column(cell.column.min(last_column)))
 }
 
 impl Drop for Session {
@@ -372,6 +437,70 @@ mod tests {
         let session = Session::spawn(options, size()).unwrap();
         session.write("echo $((6 * 7))\n");
         assert!(wait_for(&session, "42"), "{}", session.visible_text());
+    }
+
+    fn cell(column: usize, row: usize, side: Side) -> ViewportCell {
+        ViewportCell { column, row, side }
+    }
+
+    /// Lanza una shell que imprime `printf_arg` y espera a ver `needle`.
+    fn session_printing(printf_arg: &str, needle: &str) -> Session {
+        let options = SessionOptions {
+            shell: Some((
+                "/bin/sh".into(),
+                vec!["-c".into(), format!("printf '{printf_arg}'; sleep 5")],
+            )),
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        assert!(wait_for(&session, needle), "{}", session.visible_text());
+        session
+    }
+
+    fn session_showing(text: &str) -> Session {
+        session_printing(text, text)
+    }
+
+    #[test]
+    fn seleccion_simple_por_arrastre() {
+        let session = session_showing("hola mundo termita");
+        assert_eq!(session.selected_text(), None);
+
+        session.start_selection(cell(5, 0, Side::Left), SelectionKind::Simple);
+        session.update_selection(cell(9, 0, Side::Right));
+        assert_eq!(session.selected_text().as_deref(), Some("mundo"));
+
+        session.clear_selection();
+        assert_eq!(session.selected_text(), None);
+    }
+
+    #[test]
+    fn doble_clic_selecciona_la_palabra() {
+        let session = session_showing("hola mundo termita");
+        session.start_selection(cell(12, 0, Side::Left), SelectionKind::Word);
+        assert_eq!(session.selected_text().as_deref(), Some("termita"));
+    }
+
+    #[test]
+    fn triple_clic_selecciona_la_linea_y_se_extiende_por_filas() {
+        let session = session_printing("primera linea\\r\\nsegunda linea", "segunda linea");
+        session.start_selection(cell(3, 0, Side::Left), SelectionKind::Line);
+        assert_eq!(session.selected_text().as_deref(), Some("primera linea\n"));
+
+        session.update_selection(cell(0, 1, Side::Left));
+        assert_eq!(
+            session.selected_text().as_deref(),
+            Some("primera linea\nsegunda linea\n")
+        );
+    }
+
+    #[test]
+    fn la_seleccion_se_limita_al_terminal() {
+        let session = session_showing("abc");
+        session.start_selection(cell(0, 0, Side::Left), SelectionKind::Simple);
+        // Arrastrar mucho más allá del borde no debe fallar.
+        session.update_selection(cell(500, 500, Side::Right));
+        assert!(session.selected_text().unwrap().starts_with("abc"));
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Widget de `iced` que dibuja una [`Session`] y avisa cuando cambia el
 //! espacio disponible para el terminal.
 
+use std::time::{Duration, Instant};
+
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Side;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
 use iced::advanced::text::{self as core_text, Paragraph as _};
@@ -10,11 +13,11 @@ use iced::font::{Style, Weight};
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Program};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
-use crate::session::{Session, SessionId};
+use crate::session::{SelectionKind, Session, SessionId, ViewportCell};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,12 +64,69 @@ pub struct TerminalView<'a, Message> {
     /// sesión mostrada (p. ej. al cambiar de pestaña o mover una pestaña a
     /// otra ventana).
     pub on_resize: fn(SessionId, Size) -> Message,
+    /// Mensaje a publicar con cada paso de una selección con el ratón.
+    pub on_select: fn(SessionId, SelectionEvent) -> Message,
 }
+
+/// Pasos de una selección de texto con el ratón.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionEvent {
+    /// Botón pulsado: empieza una selección (1, 2 o 3 clics).
+    Start(ViewportCell, SelectionKind),
+    /// El puntero se movió con el botón pulsado.
+    Update(ViewportCell),
+    /// Botón soltado.
+    Finish,
+}
+
+/// Tiempo máximo entre clics para contarlos como doble o triple clic.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
 
 /// Estado interno del widget entre frames.
 #[derive(Default)]
 pub struct ViewState {
     last: Option<(SessionId, Size)>,
+    /// Hay una selección en curso (botón izquierdo pulsado).
+    selecting: bool,
+    /// Última celda notificada durante el arrastre, para no repetir mensajes.
+    drag_cell: Option<ViewportCell>,
+    /// Último clic: momento, celda y número de clics seguidos.
+    last_click: Option<(Instant, (usize, usize), u8)>,
+}
+
+impl ViewState {
+    /// Registra un clic y devuelve cuántos clics seguidos lleva (1–3).
+    fn register_click(&mut self, cell: ViewportCell, now: Instant) -> u8 {
+        let position = (cell.column, cell.row);
+        let count = match self.last_click {
+            Some((at, last, count))
+                if last == position && now.duration_since(at) <= MULTI_CLICK =>
+            {
+                count % 3 + 1
+            }
+            _ => 1,
+        };
+        self.last_click = Some((now, position, count));
+        count
+    }
+}
+
+/// Celda bajo una posición relativa a la esquina del área del terminal.
+/// Las posiciones fuera del área se limitan a la fila/columna 0.
+pub fn cell_at(position: Vector, metrics: CellMetrics) -> ViewportCell {
+    let x = position.x.max(0.0);
+    let y = position.y.max(0.0);
+    let column = (x / metrics.width).floor();
+    let within = x - column * metrics.width;
+    ViewportCell {
+        column: column as usize,
+        row: (y / metrics.height).floor() as usize,
+        side: if within > metrics.width / 2.0 {
+            Side::Right
+        } else {
+            Side::Left
+        },
+    }
 }
 
 impl<Message> Program<Message> for TerminalView<'_, Message> {
@@ -75,18 +135,65 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
     fn update(
         &self,
         state: &mut ViewState,
-        _event: &Event,
+        event: &Event,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
+        let id = self.session.id();
+
         // Cualquier evento (incluido el de redibujado) sirve para detectar
         // que el layout cambió el tamaño del widget.
-        let current = (self.session.id(), bounds.size());
+        let current = (id, bounds.size());
         if state.last != Some(current) {
             state.last = Some(current);
+            state.selecting = false;
             return Some(Action::publish((self.on_resize)(current.0, current.1)));
         }
-        None
+
+        let select = |event| Action::publish((self.on_select)(id, event)).and_capture();
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let position = cursor.position_in(bounds)?;
+                let cell = cell_at(Vector::new(position.x, position.y), self.metrics);
+                let kind = match state.register_click(cell, Instant::now()) {
+                    1 => SelectionKind::Simple,
+                    2 => SelectionKind::Word,
+                    _ => SelectionKind::Line,
+                };
+                state.selecting = true;
+                state.drag_cell = Some(cell);
+                Some(select(SelectionEvent::Start(cell, kind)))
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.selecting => {
+                // Durante el arrastre el puntero puede salir del área.
+                let position = cursor.position()? - bounds.position();
+                let cell = cell_at(position, self.metrics);
+                if state.drag_cell == Some(cell) {
+                    return None;
+                }
+                state.drag_cell = Some(cell);
+                Some(select(SelectionEvent::Update(cell)))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.selecting => {
+                state.selecting = false;
+                state.drag_cell = None;
+                Some(select(SelectionEvent::Finish))
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &ViewState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.is_over(bounds) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::default()
+        }
     }
 
     fn draw(
@@ -109,6 +216,8 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
         };
         let default_bg = self.scheme.background;
         let offset = content.display_offset as i32;
+        let cursor = content.cursor;
+        let selection = content.selection;
 
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), color(default_bg));
 
@@ -122,7 +231,13 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
                 continue;
             }
 
-            let colors = resolver.cell(indexed.cell.fg, indexed.cell.bg, cell_flags);
+            let mut colors = resolver.cell(indexed.cell.fg, indexed.cell.bg, cell_flags);
+            if selection.is_some_and(|s| s.contains_cell(&indexed, cursor.point, cursor.shape)) {
+                colors.bg = self.scheme.selection_background;
+                if let Some(fg) = self.scheme.selection_foreground {
+                    colors.fg = fg;
+                }
+            }
             let position = Point::new(column as f32 * cell.width, row as f32 * cell.height);
             let width_cells = if cell_flags.contains(Flags::WIDE_CHAR) {
                 2.0
@@ -182,7 +297,6 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
         run.flush(&mut frame, metrics);
 
         // Cursor.
-        let cursor = content.cursor;
         let cursor_row = cursor.point.line.0 + offset;
         if cursor.shape != CursorShape::Hidden
             && (0..term.grid().screen_lines() as i32).contains(&cursor_row)
@@ -327,4 +441,48 @@ fn cell_font(base: Font, flags: Flags) -> Font {
 
 pub fn color(rgb: Rgb) -> Color {
     Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics() -> CellMetrics {
+        CellMetrics {
+            font: Font::MONOSPACE,
+            font_size: 15.0,
+            width: 10.0,
+            height: 20.0,
+        }
+    }
+
+    #[test]
+    fn convierte_posiciones_en_celdas() {
+        let cell = cell_at(Vector::new(23.0, 41.0), metrics());
+        assert_eq!((cell.column, cell.row, cell.side), (2, 2, Side::Left));
+
+        let cell = cell_at(Vector::new(27.0, 19.0), metrics());
+        assert_eq!((cell.column, cell.row, cell.side), (2, 0, Side::Right));
+
+        // Fuera del área por arriba/izquierda se limita a 0.
+        let cell = cell_at(Vector::new(-50.0, -5.0), metrics());
+        assert_eq!((cell.column, cell.row), (0, 0));
+    }
+
+    #[test]
+    fn cuenta_dobles_y_triples_clics() {
+        let mut state = ViewState::default();
+        let a = cell_at(Vector::new(5.0, 5.0), metrics());
+        let b = cell_at(Vector::new(55.0, 5.0), metrics());
+        let t0 = Instant::now();
+
+        assert_eq!(state.register_click(a, t0), 1);
+        assert_eq!(state.register_click(a, t0 + Duration::from_millis(100)), 2);
+        assert_eq!(state.register_click(a, t0 + Duration::from_millis(200)), 3);
+        // Después del triple clic se vuelve a empezar.
+        assert_eq!(state.register_click(a, t0 + Duration::from_millis(300)), 1);
+        // Otra celda o demasiado tiempo: clic simple.
+        assert_eq!(state.register_click(b, t0 + Duration::from_millis(350)), 1);
+        assert_eq!(state.register_click(b, t0 + Duration::from_secs(2)), 1);
+    }
 }
