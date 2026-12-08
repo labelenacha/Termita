@@ -7,7 +7,7 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 3** (implementado; pendiente de cerrar). Hitos 1 y 2 completados.
+**Hito activo: Hito 4.** Hitos 1, 2 y 3 completados.
 
 ## Hitos
 
@@ -23,16 +23,16 @@ El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no 
 - Crear, cambiar y cerrar pestañas.
 - Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
 
-### Hito 3 — Selección de texto y portapapeles (ACTIVO)
+### Hito 3 — Selección de texto y portapapeles (COMPLETADO)
 - Seleccionar texto con el ratón: arrastrar (carácter a carácter), doble clic (palabra), triple clic (línea). La selección vive en el `Term` de alacritty (coordenadas del grid), así que sobrevive al desplazamiento por el historial.
 - `Ctrl+Shift+C` copia la selección al portapapeles; `Ctrl+Shift+V` pega (con bracketed paste si la shell lo pide).
 - Al terminar de seleccionar, el texto va también a la selección primaria (convención de Linux).
 - Escribir en el terminal descarta la selección.
 
-### Hito 4 — Panel lateral de carpetas
+### Hito 4 — Panel lateral de carpetas (ACTIVO)
 - Panel lateral izquierdo con la estructura del directorio/proyecto actual en forma de árbol.
 - Carpetas expandibles/colapsables.
-- El árbol sigue al directorio de trabajo de la pestaña activa.
+- El árbol sigue al directorio de trabajo de la pestaña activa: su raíz es ese directorio.
 
 ### Hito 5 — Plugins
 - Sistema de plugins para extender la terminal.
@@ -62,7 +62,7 @@ Apoyo: `anyhow` (errores), `tracing` + `tracing-subscriber` (logs), `directories
 Notas:
 - El widget de terminal se escribe sobre `alacritty_terminal` dentro de Termita. Crates como `iced_term` pueden servir de referencia, pero no se añaden como dependencia sin consultarlo.
 - La sesión (`Term` de alacritty + PTY + hilo de lectura) vive fuera de la vista de `iced` y se comunica con la UI mediante mensajes/suscripciones.
-- Dependencias previstas para hitos futuros (no añadir antes de tiempo): `ignore` + `notify` (Hito 4); `mlua` o `wasmtime` para plugins con lógica (Hito 5).
+- `ignore` ya se usa (Hito 4). Dependencias previstas (no añadir antes de tiempo): `notify` (Hito 4, refresco automático del árbol); `mlua` o `wasmtime` para plugins con lógica (Hito 5).
 - Cualquier otra dependencia nueva: propónla y justifícala antes de añadirla.
 - Las APIs de `iced` y `alacritty_terminal` cambian entre versiones: consulta la documentación de la versión fijada en `Cargo.toml`, no supongas la API de memoria.
 
@@ -73,9 +73,11 @@ Notas:
 | `src/main.rs` | Arranque: logs, carga de configuración, `iced::daemon` (multiventana; sale al cerrar la última ventana). | Sí |
 | `src/app.rs` | Estado global: `sessions` (todas las sesiones, independientes de las ventanas) + `Workspace` + estado de UI por ventana. `Message`, `update`, `view(window)`, atajos, arrastre de pestañas, suscripciones (teclado, ratón, cierre de ventanas, una por sesión). | Sí |
 | `src/workspace.rs` | Modelo puro ventanas → pestañas (`Workspace<W, T>`): añadir, seleccionar, ciclar, cerrar, sacar a otra ventana. Mover una pestaña solo mueve su `SessionId`. | No |
-| `src/tab_bar.rs` | Barra de pestañas (clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
+| `src/tab_bar.rs` | Barra de pestañas (icono del panel lateral, clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
+| `src/sidebar.rs` | Panel lateral izquierdo (por ahora solo la vista de carpetas): cabecera (`↑` subir raíz, `⟳` refrescar), lista desplazable del árbol, menú contextual de carpetas (se dibuja con `stack` + `pin` en `app.rs`) e icono `canvas` del botón que lo abre/cierra. Su estado (abierto, árbol, menú) vive por ventana en `app.rs`. | Sí |
+| `src/file_tree.rs` | Árbol de carpetas: raíz = cwd de la shell (o la que se suba con `go_up`), lectura perezosa con `ignore` (ocultos/`.gitignore`), carpetas expandidas, selección, `follow(cwd)`. | No |
 | `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, selección, cursor), publica `Resized` cuando cambia su tamaño o la sesión mostrada, y traduce el ratón en `SelectionEvent` (clic/doble/triple, arrastre). `CellMetrics` mide la celda de la fuente. | Sí |
-| `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Selección en coordenadas de pantalla (`ViewportCell`) convertida a coordenadas del grid; directorio de trabajo de la shell (`/proc/<pid>/cwd`). Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
+| `src/session.rs` | `Session`: PTY + `Term` de alacritty + hilo de E/S. Selección en coordenadas de pantalla (`ViewportCell`) convertida a coordenadas del grid; directorio de trabajo de la shell (`/proc/<pid>/cwd`); `change_directory` escribe un `cd` citado solo si la shell está en primer plano (`tpgid` de `/proc/<pid>/stat`). Envía `SessionEvent` por un canal `futures`. Contesta por sí misma las consultas que solo necesitan respuesta al PTY (`PtyWrite`, tamaño). | No |
 | `src/input.rs` | Teclas de `iced` → bytes xterm (flechas, modo cursor de aplicación, Ctrl/Alt, F1–F12) y pegado con bracketed paste. | Solo tipos de teclado |
 | `src/colors.rs` | Resolución de colores (con nombre, 256, RGB, atributos inverso/negrita/dim) contra la paleta de la configuración. | No |
 | `src/config.rs` | `Config` desde `~/.config/termita/config.toml` con `serde`; valores por defecto para todo. | No |

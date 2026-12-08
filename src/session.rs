@@ -6,7 +6,7 @@
 //! con la interfaz a través de un canal de [`SessionEvent`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -196,6 +196,34 @@ impl Session {
         self.id
     }
 
+    /// ¿Está la shell en primer plano, esperando órdenes? Es falso mientras
+    /// corre otro programa en el terminal (un editor, un `less`…).
+    pub fn shell_in_foreground(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
+                .ok()
+                .and_then(|stat| foreground_group(&stat))
+                .is_some_and(|group| group == self.pid)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
+    /// Hace que la shell entre en `dir`, como si se escribiera `cd` a mano.
+    /// Lo que hubiera escrito en la línea se descarta. No hace nada (y
+    /// devuelve `false`) si la shell no está en primer plano.
+    pub fn change_directory(&self, dir: &Path) -> bool {
+        if !self.shell_in_foreground() {
+            return false;
+        }
+        self.clear_selection();
+        self.write(cd_command(dir));
+        true
+    }
+
     /// Directorio de trabajo actual de la shell, si se puede averiguar.
     pub fn working_directory(&self) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
@@ -378,10 +406,63 @@ impl EventListener for EventProxy {
     }
 }
 
+/// Bytes para que la shell entre en `dir`: `Ctrl+E Ctrl+U` vacía la línea
+/// actual (bash, zsh y fish) y luego `cd -- '<dir>'` con Intro.
+fn cd_command(dir: &Path) -> Vec<u8> {
+    let mut bytes = b"\x05\x15cd -- ".to_vec();
+    bytes.extend(shell_quote(dir.as_os_str().as_encoded_bytes()));
+    bytes.push(b'\r');
+    bytes
+}
+
+/// Cita un argumento entre comillas simples para la shell (`'` → `'\''`).
+fn shell_quote(arg: &[u8]) -> Vec<u8> {
+    let mut quoted = Vec::with_capacity(arg.len() + 2);
+    quoted.push(b'\'');
+    for &byte in arg {
+        if byte == b'\'' {
+            quoted.extend_from_slice(b"'\\''");
+        } else {
+            quoted.push(byte);
+        }
+    }
+    quoted.push(b'\'');
+    quoted
+}
+
+/// Grupo de procesos en primer plano del terminal (campo `tpgid`) según el
+/// contenido de `/proc/<pid>/stat`. El nombre del programa va entre
+/// paréntesis y puede contener espacios, así que se cuenta desde el último `)`.
+fn foreground_group(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    // Tras el nombre: estado, ppid, pgrp, sesión, tty, tpgid.
+    rest.split_whitespace().nth(5)?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn cita_rutas_para_la_shell() {
+        assert_eq!(shell_quote(b"/tmp/a b"), b"'/tmp/a b'");
+        assert_eq!(shell_quote(b"it's"), b"'it'\\''s'");
+        assert_eq!(shell_quote(b"$HOME;rm"), b"'$HOME;rm'");
+        assert_eq!(
+            cd_command(Path::new("/tmp/mi carpeta")),
+            b"\x05\x15cd -- '/tmp/mi carpeta'\r"
+        );
+    }
+
+    #[test]
+    fn lee_el_grupo_en_primer_plano() {
+        let stat = "1234 (zsh) S 1 1234 1234 34817 1234 4194304 0 0";
+        assert_eq!(foreground_group(stat), Some(1234));
+        let raro = "99 (mi (prog) x) S 1 99 99 34817 4321 0";
+        assert_eq!(foreground_group(raro), Some(4321));
+        assert_eq!(foreground_group("basura"), None);
+    }
 
     fn size() -> TerminalSize {
         TerminalSize {
@@ -501,6 +582,41 @@ mod tests {
         // Arrastrar mucho más allá del borde no debe fallar.
         session.update_selection(cell(500, 500, Side::Right));
         assert!(session.selected_text().unwrap().starts_with("abc"));
+    }
+
+    #[test]
+    fn entra_en_un_directorio_solo_con_la_shell_en_primer_plano() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dir = base.join(format!("termita cd 'prueba' {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = SessionOptions {
+            shell: Some(("bash".into(), vec!["--norc".into(), "--noprofile".into()])),
+            working_directory: Some(base),
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.shell_in_foreground() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Lo escrito a medias en la línea se descarta.
+        session.write("echo basura");
+        assert!(session.change_directory(&dir));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.working_directory().as_ref() != Some(&dir) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(session.working_directory(), Some(dir.clone()));
+
+        // Con otro programa en primer plano no se escribe nada.
+        session.write("sleep 5\n");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.shell_in_foreground() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!session.change_directory(Path::new("/")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -3,8 +3,10 @@
 mod app;
 mod colors;
 mod config;
+mod file_tree;
 mod input;
 mod session;
+mod sidebar;
 mod tab_bar;
 mod terminal_view;
 mod workspace;

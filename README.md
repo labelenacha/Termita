@@ -2,7 +2,7 @@
 
 Termita es un emulador de terminal de uso personal, escrito en Rust.
 
-> **Estado:** en desarrollo temprano. Hitos 1, 2 y 3 implementados.
+> **Estado:** en desarrollo temprano. Hitos 1, 2 y 3 completados.
 
 ## Objetivos
 
@@ -41,9 +41,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Pegar con `Ctrl+Shift+V`.
 
 ### Hito 4 — Panel lateral de carpetas
-- [ ] Panel lateral izquierdo con la vista de carpetas.
-- [ ] Mostrar la estructura del proyecto/directorio actual como un árbol (expandir y colapsar carpetas).
-- [ ] Mantener el árbol sincronizado con el directorio de trabajo de la pestaña activa.
+- [x] Panel lateral izquierdo con la vista de carpetas.
+- [x] Mostrar la estructura del proyecto/directorio actual como un árbol (expandir y colapsar carpetas).
+- [x] Mantener el árbol sincronizado con el directorio de trabajo de la pestaña activa.
 
 ### Hito 5 — Plugins
 - [ ] Sistema de plugins para extender la terminal.
@@ -75,6 +75,7 @@ cargo run
 | `Ctrl+Shift+N` | Nueva ventana |
 | `Ctrl+Shift+C` | Copiar el texto seleccionado |
 | `Ctrl+Shift+V` | Pegar desde el portapapeles |
+| `Ctrl+Shift+B` | Abrir o cerrar el panel lateral de carpetas |
 | `Shift+RePág` / `Shift+AvPág` | Desplazarse por el historial |
 | Rueda del ratón | Desplazarse por el historial |
 
@@ -86,10 +87,20 @@ Con el ratón, en el terminal:
 
 Con el ratón, en la barra de pestañas:
 
+- **Icono de la izquierda**: abrir o cerrar el panel lateral de carpetas.
 - **Clic** en una pestaña: activarla. **`+`**: nueva pestaña.
 - **Arrastrar una pestaña y soltarla fuera de la ventana**: sacarla a una ventana nueva.
 - **Clic derecho**: sacarla a una ventana nueva.
 - **Clic central** o **`×`**: cerrarla.
+
+En el panel lateral de carpetas:
+
+- Muestra la carpeta en la que está la shell de la pestaña activa y la sigue cuando cambia de directorio (`cd`): el árbol pasa a mostrar solo la carpeta nueva.
+- **Clic en una carpeta**: expandirla o colapsarla. **Clic en un archivo**: seleccionarlo.
+- **Clic derecho en una carpeta** → **Entrar en la carpeta**: la shell de la pestaña activa hace `cd` a esa carpeta (descarta lo que hubiera escrito en la línea). Si hay otro programa en primer plano (un editor, `less`…), no se escribe nada. `Escape` o un clic fuera cierran el menú.
+- **`↑`**: subir la raíz del árbol a la carpeta superior, sin cambiar el directorio de la shell (hasta su próximo `cd`).
+- **`⟳`**: volver a leer el árbol del disco.
+- Por defecto se ocultan los archivos ocultos y lo que excluye `.gitignore` (configurable).
 
 Al sacar una pestaña, su shell sigue en marcha con todo su historial. Una pestaña se cierra cuando termina su shell (por ejemplo, con `exit`); una ventana, cuando se queda sin pestañas; y Termita, al cerrarse la última ventana.
 
@@ -108,6 +119,11 @@ size = 15.0
 width = 960.0
 height = 600.0
 padding = 8.0
+
+[sidebar]
+width = 260.0
+show_hidden = false          # mostrar archivos y carpetas ocultos
+respect_gitignore = true     # ocultar lo que excluye .gitignore
 
 [colors]
 foreground = "#d8dee9"

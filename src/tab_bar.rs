@@ -1,5 +1,6 @@
 //! Barra de pestañas de una ventana.
 //!
+//! - Icono de la izquierda: abre o cierra el panel lateral.
 //! - Clic en una pestaña: la activa. Mantener pulsado y soltar fuera de la
 //!   ventana: la saca a una ventana nueva.
 //! - Clic derecho: saca la pestaña a una ventana nueva.
@@ -13,6 +14,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Length, mouse, window};
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
 use crate::session::SessionId;
+use crate::sidebar;
 use crate::terminal_view::color;
 
 /// Alto de la barra de pestañas en píxeles lógicos.
@@ -58,11 +60,16 @@ pub fn view<'a>(
     window: window::Id,
     tabs: Vec<TabLabel>,
     active: usize,
+    sidebar_open: bool,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
 
-    let mut bar = row![].spacing(1).height(Fill).align_y(Alignment::End);
+    let toggle = container(sidebar::toggle_button(window, sidebar_open, scheme))
+        .height(Fill)
+        .padding(iced::Padding::ZERO.right(4))
+        .align_y(Alignment::Center);
+    let mut bar = row![toggle].spacing(1).height(Fill).align_y(Alignment::End);
     for (index, tab) in tabs.into_iter().enumerate() {
         bar = bar.push(tab_view(window, tab, index == active, palette));
     }

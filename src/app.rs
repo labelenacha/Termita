@@ -15,12 +15,14 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
-use iced::widget::{canvas, column, container};
+use iced::widget::{canvas, column, container, mouse_area, pin, row, stack};
 use iced::{Element, Event, Fill, Font, Point, Size, Subscription, Task, Theme, window};
 
 use crate::config::Config;
+use crate::file_tree::{FileTree, TreeOptions};
 use crate::input;
 use crate::session::{Session, SessionEvent, SessionId, SessionOptions, TerminalSize};
+use crate::sidebar;
 use crate::tab_bar::{self, TabLabel};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
 use crate::workspace::Workspace;
@@ -56,6 +58,14 @@ struct WindowState {
     /// Última posición conocida del cursor durante un arrastre.
     cursor: Option<Point>,
     cursor_left: bool,
+    /// ¿Está abierto el panel lateral?
+    sidebar_open: bool,
+    /// Árbol de carpetas del panel. Se crea al abrirlo por primera vez.
+    tree: Option<FileTree>,
+    /// Última posición del puntero sobre el panel lateral.
+    sidebar_cursor: Point,
+    /// Menú contextual abierto: carpeta y posición en la ventana.
+    menu: Option<(PathBuf, Point)>,
 }
 
 impl WindowState {
@@ -65,6 +75,10 @@ impl WindowState {
             terminal: None,
             cursor: None,
             cursor_left: false,
+            sidebar_open: false,
+            tree: None,
+            sidebar_cursor: Point::ORIGIN,
+            menu: None,
         }
     }
 
@@ -108,6 +122,21 @@ pub enum Message {
     MouseReleased(window::Id),
     WindowResized(window::Id, Size),
     WindowClosed(window::Id),
+    /// Abre o cierra el panel lateral de una ventana.
+    ToggleSidebar(window::Id),
+    /// Clic en una entrada del árbol de carpetas.
+    TreeClicked(window::Id, PathBuf),
+    /// Volver a leer el árbol de carpetas del disco.
+    TreeRefresh(window::Id),
+    /// Subir la raíz del árbol a su carpeta superior.
+    TreeUp(window::Id),
+    /// Clic derecho en una carpeta del árbol: abre su menú contextual.
+    TreeContextMenu(window::Id, PathBuf),
+    /// El puntero se movió sobre el panel lateral (posición relativa a él).
+    SidebarCursor(window::Id, Point),
+    CloseMenu(window::Id),
+    /// Hacer `cd` a una carpeta en la pestaña activa.
+    EnterDirectory(window::Id, PathBuf),
 }
 
 impl Termita {
@@ -156,6 +185,12 @@ impl Termita {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.sync_trees();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Session(id, event) => {
                 let Some(tab) = self.sessions.get_mut(&id) else {
@@ -289,6 +324,60 @@ impl Termita {
                     return iced::exit();
                 }
             }
+            Message::ToggleSidebar(window) => self.toggle_sidebar(window),
+            Message::TreeClicked(window, path) => {
+                if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
+                    tree.activate(&path);
+                }
+            }
+            Message::TreeRefresh(window) => {
+                if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
+                    tree.refresh();
+                }
+            }
+            Message::TreeUp(window) => {
+                if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
+                    tree.go_up();
+                }
+            }
+            Message::SidebarCursor(window, position) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.sidebar_cursor = position;
+                }
+            }
+            Message::TreeContextMenu(window, path) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    if let Some(tree) = state.tree.as_mut() {
+                        tree.select(&path);
+                    }
+                    // El panel empieza bajo la barra de pestañas. El menú se
+                    // desplaza si no cabe en la ventana.
+                    let cursor = state.sidebar_cursor;
+                    let x = cursor
+                        .x
+                        .min(state.size.width - sidebar::MENU_WIDTH)
+                        .max(0.0);
+                    let y = (cursor.y + tab_bar::HEIGHT)
+                        .min(state.size.height - sidebar::MENU_HEIGHT)
+                        .max(0.0);
+                    state.menu = Some((path, Point::new(x, y)));
+                }
+            }
+            Message::CloseMenu(window) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.menu = None;
+                }
+            }
+            Message::EnterDirectory(window, path) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.menu = None;
+                }
+                if let Some(tab) = self.active_tab(window)
+                    && !tab.session.change_directory(&path)
+                {
+                    tracing::info!("cd: hay otro programa en primer plano; no se escribe nada");
+                }
+            }
         }
         Task::none()
     }
@@ -313,7 +402,15 @@ impl Termita {
                     .unwrap_or_else(|| DEFAULT_TAB_TITLE.to_owned()),
             })
             .collect();
-        let bar = tab_bar::view(window, labels, tabs.active_index(), &self.config.colors);
+        let state = self.windows.get(&window);
+        let sidebar_open = state.is_some_and(|state| state.sidebar_open);
+        let bar = tab_bar::view(
+            window,
+            labels,
+            tabs.active_index(),
+            sidebar_open,
+            &self.config.colors,
+        );
 
         let terminal: Element<'_, Message> =
             match tabs.active().and_then(|id| self.sessions.get(&id)) {
@@ -339,11 +436,34 @@ impl Termita {
                 ..container::Style::default()
             });
 
-        column![bar, terminal].into()
+        let body: Element<'_, Message> = if sidebar_open {
+            let tree = state.and_then(|state| state.tree.as_ref());
+            let panel = sidebar::view(window, tree, self.config.sidebar.width, &self.config.colors);
+            row![panel, terminal].into()
+        } else {
+            terminal.into()
+        };
+
+        let content = column![bar, body];
+        match state.and_then(|state| state.menu.as_ref()) {
+            Some((path, position)) => {
+                let menu = pin(sidebar::context_menu(window, path, &self.config.colors))
+                    .position(*position)
+                    .width(Fill)
+                    .height(Fill);
+                // Una capa que cubre la ventana: un clic fuera del menú lo cierra.
+                let layer = mouse_area(menu)
+                    .on_press(Message::CloseMenu(window))
+                    .on_right_press(Message::CloseMenu(window))
+                    .on_middle_press(Message::CloseMenu(window));
+                stack![content, layer].into()
+            }
+            None => content.into(),
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let input = iced::event::listen_with(|event, _status, window| match event {
+        let input = iced::event::listen_with(|event, status, window| match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
@@ -355,7 +475,11 @@ impl Termita {
                 modifiers,
                 text: text.map(|t| t.to_string()),
             }),
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+            // Si otro widget (la lista del panel lateral) ya usó la rueda, el
+            // terminal no se desplaza.
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if status == iced::event::Status::Ignored =>
+            {
                 Some(Message::Wheel(window, delta))
             }
             Event::Window(window::Event::Resized(size)) => {
@@ -412,6 +536,16 @@ impl Termita {
         modifiers: Modifiers,
         text: Option<&str>,
     ) -> Task<Message> {
+        if let Some(state) = self.windows.get_mut(&window)
+            && state.menu.is_some()
+        {
+            // Con el menú contextual abierto, Escape lo cierra.
+            if key.as_ref() == Key::Named(Named::Escape) {
+                state.menu = None;
+                return Task::none();
+            }
+        }
+
         let ctrl_shift = modifiers.control() && modifiers.shift();
         let active = self.workspace.active_tab(window);
 
@@ -429,6 +563,10 @@ impl Termita {
                         iced::clipboard::read().map(move |text| Message::Paste(id, text))
                     })),
                     "c" => Some(self.copy_selection(active)),
+                    "b" => {
+                        self.toggle_sidebar(window);
+                        Some(Task::none())
+                    }
                     _ => None,
                 };
                 if let Some(task) = task {
@@ -479,6 +617,52 @@ impl Termita {
             }
         }
         Task::none()
+    }
+
+    fn toggle_sidebar(&mut self, window: window::Id) {
+        let options = self.tree_options();
+        let cwd = self.active_working_directory(window);
+        let Some(state) = self.windows.get_mut(&window) else {
+            return;
+        };
+        state.sidebar_open = !state.sidebar_open;
+        state.menu = None;
+        if state.sidebar_open && state.tree.is_none() {
+            state.tree = cwd.map(|cwd| FileTree::new(cwd, options));
+        }
+    }
+
+    /// Hace que el árbol de cada panel abierto siga al directorio de trabajo
+    /// de la pestaña activa de su ventana. Leer el directorio de la shell es
+    /// barato (`/proc/<pid>/cwd`), así que se comprueba tras cada mensaje.
+    fn sync_trees(&mut self) {
+        let options = self.tree_options();
+        let open: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter(|(_, state)| state.sidebar_open)
+            .map(|(id, _)| *id)
+            .collect();
+        for window in open {
+            let Some(cwd) = self.active_working_directory(window) else {
+                continue;
+            };
+            if let Some(state) = self.windows.get_mut(&window) {
+                match &mut state.tree {
+                    Some(tree) => {
+                        tree.follow(cwd);
+                    }
+                    None => state.tree = Some(FileTree::new(cwd, options)),
+                }
+            }
+        }
+    }
+
+    fn tree_options(&self) -> TreeOptions {
+        TreeOptions {
+            show_hidden: self.config.sidebar.show_hidden,
+            respect_gitignore: self.config.sidebar.respect_gitignore,
+        }
     }
 
     /// Copia al portapapeles el texto seleccionado en una pestaña.

@@ -18,6 +18,7 @@ pub struct Config {
     pub font: FontConfig,
     pub window: WindowConfig,
     pub colors: ColorScheme,
+    pub sidebar: SidebarConfig,
     /// Líneas máximas de historial (scrollback).
     pub scrollback: usize,
 }
@@ -28,6 +29,7 @@ impl Default for Config {
             font: FontConfig::default(),
             window: WindowConfig::default(),
             colors: ColorScheme::default(),
+            sidebar: SidebarConfig::default(),
             scrollback: 10_000,
         }
     }
@@ -67,6 +69,28 @@ impl Default for WindowConfig {
             width: 960.0,
             height: 600.0,
             padding: 8.0,
+        }
+    }
+}
+
+/// Panel lateral izquierdo (vista de carpetas).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SidebarConfig {
+    /// Ancho del panel en píxeles lógicos.
+    pub width: f32,
+    /// Mostrar archivos y carpetas ocultos.
+    pub show_hidden: bool,
+    /// Ocultar lo que excluyen `.gitignore` y similares.
+    pub respect_gitignore: bool,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            width: 260.0,
+            show_hidden: false,
+            respect_gitignore: true,
         }
     }
 }
@@ -260,6 +284,7 @@ mod tests {
         let config = Config::from_toml(&readme[start..end]).unwrap();
         assert_eq!(config.colors, ColorScheme::default());
         assert_eq!(config.window, WindowConfig::default());
+        assert_eq!(config.sidebar, SidebarConfig::default());
     }
 
     #[test]
