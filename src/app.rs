@@ -23,7 +23,7 @@ use crate::file_tree::{FileTree, TreeOptions};
 use crate::input;
 use crate::session::{Session, SessionEvent, SessionId, SessionOptions, TerminalSize};
 use crate::sidebar;
-use crate::tab_bar::{self, TabLabel};
+use crate::tab_bar::{self, MenuItem, TabLabel};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
 use crate::workspace::Workspace;
 
@@ -66,6 +66,8 @@ struct WindowState {
     sidebar_cursor: Point,
     /// Menú contextual abierto: carpeta y posición en la ventana.
     menu: Option<(PathBuf, Point)>,
+    /// ¿Está desplegado el menú de Termita (flecha de la barra)?
+    app_menu: bool,
 }
 
 impl WindowState {
@@ -79,6 +81,7 @@ impl WindowState {
             tree: None,
             sidebar_cursor: Point::ORIGIN,
             menu: None,
+            app_menu: false,
         }
     }
 
@@ -135,6 +138,10 @@ pub enum Message {
     /// El puntero se movió sobre el panel lateral (posición relativa a él).
     SidebarCursor(window::Id, Point),
     CloseMenu(window::Id),
+    /// Abre o cierra el menú de Termita de la barra de pestañas.
+    ToggleAppMenu(window::Id),
+    /// Entrada elegida en el menú de Termita.
+    AppMenuSelected(window::Id, MenuItem),
     /// Hacer `cd` a una carpeta en la pestaña activa.
     EnterDirectory(window::Id, PathBuf),
 }
@@ -366,7 +373,21 @@ impl Termita {
             Message::CloseMenu(window) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
+                    state.app_menu = false;
                 }
+            }
+            Message::ToggleAppMenu(window) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.app_menu = !state.app_menu;
+                    state.menu = None;
+                }
+            }
+            Message::AppMenuSelected(window, item) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.app_menu = false;
+                }
+                // Las vistas de cada entrada todavía no existen.
+                tracing::info!("menú: «{}» aún no está implementado", item.label());
             }
             Message::EnterDirectory(window, path) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -404,11 +425,13 @@ impl Termita {
             .collect();
         let state = self.windows.get(&window);
         let sidebar_open = state.is_some_and(|state| state.sidebar_open);
+        let app_menu_open = state.is_some_and(|state| state.app_menu);
         let bar = tab_bar::view(
             window,
             labels,
             tabs.active_index(),
             sidebar_open,
+            app_menu_open,
             &self.config.colors,
         );
 
@@ -445,12 +468,26 @@ impl Termita {
         };
 
         let content = column![bar, body];
-        match state.and_then(|state| state.menu.as_ref()) {
-            Some((path, position)) => {
-                let menu = pin(sidebar::context_menu(window, path, &self.config.colors))
-                    .position(*position)
-                    .width(Fill)
-                    .height(Fill);
+        let menu: Option<(Element<'_, Message>, Point)> = match state {
+            Some(state) if state.app_menu => {
+                // Bajo la flecha, alineado con el borde derecho de la barra.
+                let x = (state.size.width - tab_bar::MENU_WIDTH - tab_bar::BAR_PADDING).max(0.0);
+                Some((
+                    tab_bar::app_menu(window, &self.config.colors),
+                    Point::new(x, tab_bar::HEIGHT),
+                ))
+            }
+            Some(state) => state.menu.as_ref().map(|(path, position)| {
+                (
+                    sidebar::context_menu(window, path, &self.config.colors),
+                    *position,
+                )
+            }),
+            None => None,
+        };
+        match menu {
+            Some((menu, position)) => {
+                let menu = pin(menu).position(position).width(Fill).height(Fill);
                 // Una capa que cubre la ventana: un clic fuera del menú lo cierra.
                 let layer = mouse_area(menu)
                     .on_press(Message::CloseMenu(window))
@@ -537,11 +574,12 @@ impl Termita {
         text: Option<&str>,
     ) -> Task<Message> {
         if let Some(state) = self.windows.get_mut(&window)
-            && state.menu.is_some()
+            && (state.menu.is_some() || state.app_menu)
         {
-            // Con el menú contextual abierto, Escape lo cierra.
+            // Con un menú abierto, Escape lo cierra.
             if key.as_ref() == Key::Named(Named::Escape) {
                 state.menu = None;
+                state.app_menu = false;
                 return Task::none();
             }
         }
@@ -627,6 +665,7 @@ impl Termita {
         };
         state.sidebar_open = !state.sidebar_open;
         state.menu = None;
+        state.app_menu = false;
         if state.sidebar_open && state.tree.is_none() {
             state.tree = cwd.map(|cwd| FileTree::new(cwd, options));
         }

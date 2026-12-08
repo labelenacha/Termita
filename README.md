@@ -2,7 +2,7 @@
 
 Termita es un emulador de terminal de uso personal, escrito en Rust.
 
-> **Estado:** en desarrollo temprano. Hitos 1, 2 y 3 completados.
+> **Estado:** en desarrollo temprano. Hitos 1, 2, 3 y 4 completados.
 
 ## Objetivos
 
@@ -50,6 +50,23 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [ ] Plugins iniciales básicos:
   - [ ] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
+
+### Hito 6 — Paneles divididos
+- [ ] Dividir una pestaña en varios paneles (horizontal y vertical), cada uno con su propia sesión.
+- [ ] Cambiar el foco entre paneles, redimensionarlos y cerrarlos.
+
+### Hito 7 — Paleta de comandos
+- [ ] Buscador de acciones con un atajo de teclado (`Ctrl+Shift+P`).
+- [ ] Los plugins pueden registrar sus propias acciones.
+
+### Hito 8 — Bloques de comandos
+- [ ] Agrupar cada comando con su salida en un bloque.
+- [ ] Saltar entre bloques, copiar la salida de un bloque y ver su código de salida y duración.
+
+### Hito 9 — Historial de comandos
+- [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha).
+- [ ] Buscar en el historial para insertar o volver a ejecutar un comando.
+- [ ] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
 
 ## Requisitos
 

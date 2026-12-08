@@ -6,10 +6,16 @@
 //! - Clic derecho: saca la pestaña a una ventana nueva.
 //! - Clic central o `×`: cierra la pestaña.
 //! - `+`: abre una pestaña nueva.
+//! - Flecha del extremo derecho: abre el menú de Termita (configuración,
+//!   plugins, información). Por ahora las entradas no hacen nada.
 
+use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, mouse_area, row, text};
-use iced::{Alignment, Background, Border, Element, Fill, Length, mouse, window};
+use iced::widget::{Space, button, column, container, mouse_area, row, text};
+use iced::{
+    Alignment, Background, Border, Element, Fill, Length, Point, Rectangle, Renderer, Size, Theme,
+    mouse, window,
+};
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
@@ -25,6 +31,30 @@ const MAX_TITLE_CHARS: usize = 26;
 const FONT_SIZE: f32 = 13.0;
 /// Radio de las esquinas superiores de cada pestaña.
 const TAB_RADIUS: f32 = 9.0;
+/// Ancho del menú de Termita.
+pub const MENU_WIDTH: f32 = 200.0;
+/// Margen horizontal de la barra (el menú se alinea con él).
+pub const BAR_PADDING: f32 = 4.0;
+
+/// Entradas del menú de Termita.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    Settings,
+    Plugins,
+    About,
+}
+
+impl MenuItem {
+    pub const ALL: [MenuItem; 3] = [MenuItem::Settings, MenuItem::Plugins, MenuItem::About];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuItem::Settings => "Configuración",
+            MenuItem::Plugins => "Plugins",
+            MenuItem::About => "Acerca de Termita",
+        }
+    }
+}
 
 /// Lo que la barra necesita saber de cada pestaña.
 pub struct TabLabel {
@@ -61,6 +91,7 @@ pub fn view<'a>(
     tabs: Vec<TabLabel>,
     active: usize,
     sidebar_open: bool,
+    menu_open: bool,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
@@ -84,10 +115,41 @@ pub fn view<'a>(
     .style(move |_theme, status| flat_button(status, palette));
     bar = bar.push(container(new_tab).height(Fill).align_y(Alignment::Center));
 
-    container(bar)
+    let menu = button(
+        canvas::Canvas::new(DownIcon {
+            color: if menu_open {
+                palette.text
+            } else {
+                palette.dim_text
+            },
+        })
+        .width(DOWN_ICON_SIZE.width)
+        .height(DOWN_ICON_SIZE.height),
+    )
+    .padding([8, 9])
+    .on_press(Message::ToggleAppMenu(window))
+    .style(move |_theme, status| {
+        // Mientras el menú está abierto, la flecha se ve pulsada.
+        let status = if menu_open {
+            button::Status::Hovered
+        } else {
+            status
+        };
+        flat_button(status, palette)
+    });
+
+    // Las pestañas ocupan el espacio libre; la flecha queda siempre a la derecha.
+    let content = row![
+        container(bar).width(Fill).height(Fill).clip(true),
+        container(menu).height(Fill).align_y(Alignment::Center),
+    ]
+    .spacing(4)
+    .height(Fill);
+
+    container(content)
         .width(Fill)
         .height(HEIGHT)
-        .padding([0, 4])
+        .padding([0.0, BAR_PADDING])
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.bar))),
             ..container::Style::default()
@@ -146,6 +208,95 @@ fn tab_view<'a>(
         .on_right_press(Message::Detach(tab.id))
         .interaction(mouse::Interaction::Pointer)
         .into()
+}
+
+/// Menú de Termita que se despliega bajo la flecha de la barra.
+pub fn app_menu<'a>(window: window::Id, scheme: &ColorScheme) -> Element<'a, Message> {
+    let palette = Palette::from_scheme(scheme);
+    let surface = palette.bar.mix(palette.text, 0.06);
+    let mut items = column![].spacing(1);
+    for item in MenuItem::ALL {
+        if item == MenuItem::About {
+            // Separa la información del resto de entradas.
+            items = items.push(
+                container(Space::new().width(Fill).height(1))
+                    .padding([3, 6])
+                    .style(move |_theme| container::Style {
+                        background: Some(Background::Color(color(palette.text.mix(surface, 0.85)))),
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        items = items.push(
+            button(
+                text(item.label())
+                    .size(FONT_SIZE)
+                    .color(color(palette.text)),
+            )
+            .width(Fill)
+            .padding([5, 10])
+            .on_press(Message::AppMenuSelected(window, item))
+            .style(move |_theme, status| flat_button(status, palette)),
+        );
+    }
+
+    container(items)
+        .width(MENU_WIDTH)
+        .padding(3)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(surface))),
+            border: Border {
+                color: color(palette.text.mix(palette.bar, 0.8)),
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                offset: iced::Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Flecha hacia abajo del botón del menú.
+struct DownIcon {
+    color: Rgb,
+}
+
+const DOWN_ICON_SIZE: Size = Size::new(10.0, 6.0);
+
+impl<M> Program<M> for DownIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let line = 1.5;
+        let half = line / 2.0;
+        let chevron = Path::new(|path| {
+            path.move_to(Point::new(half, half));
+            path.line_to(Point::new(w / 2.0, h - half));
+            path.line_to(Point::new(w - half, half));
+        });
+        frame.stroke(
+            &chevron,
+            Stroke::default()
+                .with_color(color(self.color))
+                .with_width(line)
+                .with_line_cap(canvas::LineCap::Round)
+                .with_line_join(canvas::LineJoin::Round),
+        );
+        vec![frame.into_geometry()]
+    }
 }
 
 fn flat_button(status: button::Status, palette: Palette) -> button::Style {

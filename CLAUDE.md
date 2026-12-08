@@ -7,7 +7,7 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 4.** Hitos 1, 2 y 3 completados.
+**Hito activo: Hito 5.** Hitos 1, 2, 3 y 4 completados.
 
 ## Hitos
 
@@ -29,14 +29,32 @@ El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no 
 - Al terminar de seleccionar, el texto va también a la selección primaria (convención de Linux).
 - Escribir en el terminal descarta la selección.
 
-### Hito 4 — Panel lateral de carpetas (ACTIVO)
+### Hito 4 — Panel lateral de carpetas (COMPLETADO)
 - Panel lateral izquierdo con la estructura del directorio/proyecto actual en forma de árbol.
 - Carpetas expandibles/colapsables.
 - El árbol sigue al directorio de trabajo de la pestaña activa: su raíz es ese directorio.
 
-### Hito 5 — Plugins
+### Hito 5 — Plugins (ACTIVO)
 - Sistema de plugins para extender la terminal.
 - Plugins iniciales: temas (colores, fuentes) y ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
+
+### Hito 6 — Paneles divididos
+- Dividir una pestaña en varios paneles (horizontal y vertical), cada uno con su propia sesión.
+- Cambiar el foco entre paneles, redimensionarlos y cerrarlos.
+- Un panel solo referencia un `SessionId` (como las pestañas en el Hito 2); el árbol del panel lateral sigue al panel con foco.
+
+### Hito 7 — Paleta de comandos
+- Atajo (p. ej. `Ctrl+Shift+P`) que abre un buscador difuso de acciones: nueva pestaña, dividir panel, abrir/cerrar panel lateral, cambiar tema, etc.
+- Registro central de acciones, para que los plugins (Hito 5) puedan añadir las suyas.
+
+### Hito 8 — Bloques de comandos
+- Agrupar cada comando con su salida en un bloque, usando las marcas de shell integration (OSC 133) que emite `fish`.
+- Saltar entre bloques, copiar solo la salida de un bloque y mostrar su estado (código de salida, duración).
+
+### Hito 9 — Historial de comandos
+- Historial de los comandos ejecutados, capturado con las marcas del Hito 8 (comando, directorio, código de salida, fecha).
+- Buscador del historial (difuso, como la paleta) para insertar o volver a ejecutar un comando.
+- Persistencia en disco (`~/.local/share/termita/`) compartida entre pestañas y ventanas.
 
 ## Principios de arquitectura
 
@@ -73,7 +91,7 @@ Notas:
 | `src/main.rs` | Arranque: logs, carga de configuración, elección del renderizador (`ICED_BACKEND`), `iced::daemon` (multiventana; sale al cerrar la última ventana). | Sí |
 | `src/app.rs` | Estado global: `sessions` (todas las sesiones, independientes de las ventanas) + `Workspace` + estado de UI por ventana. `Message`, `update`, `view(window)`, atajos, arrastre de pestañas, suscripciones (teclado, ratón, cierre de ventanas, una por sesión). | Sí |
 | `src/workspace.rs` | Modelo puro ventanas → pestañas (`Workspace<W, T>`): añadir, seleccionar, ciclar, cerrar, sacar a otra ventana. Mover una pestaña solo mueve su `SessionId`. | No |
-| `src/tab_bar.rs` | Barra de pestañas (icono del panel lateral, clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
+| `src/tab_bar.rs` | Barra de pestañas (icono del panel lateral, clic, arrastre, clic derecho/central, `×`, `+`) y, en el extremo derecho, la flecha del menú de Termita (`MenuItem`: Configuración, Plugins, Acerca de; por ahora sin acción). Colores derivados de la paleta. | Sí |
 | `src/sidebar.rs` | Panel lateral izquierdo (por ahora solo la vista de carpetas): cabecera (`↑` subir raíz, `⟳` refrescar), lista desplazable del árbol, menú contextual de carpetas (se dibuja con `stack` + `pin` en `app.rs`) e icono `canvas` del botón que lo abre/cierra. Su estado (abierto, árbol, menú) vive por ventana en `app.rs`. | Sí |
 | `src/file_tree.rs` | Árbol de carpetas: raíz = cwd de la shell (o la que se suba con `go_up`), lectura perezosa con `ignore` (ocultos/`.gitignore`), carpetas expandidas, selección, `follow(cwd)`. | No |
 | `src/terminal_view.rs` | Widget `canvas` que dibuja el grid (tramos de texto, fondos, subrayados, selección, cursor), publica `Resized` cuando cambia su tamaño o la sesión mostrada, y traduce el ratón en `SelectionEvent` (clic/doble/triple, arrastre). `CellMetrics` mide la celda de la fuente. | Sí |
