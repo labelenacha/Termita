@@ -7,6 +7,7 @@
 //!
 //! ```toml
 //! theme = "builtin:nord"
+//! font = "JetBrains Mono"
 //!
 //! [enabled]
 //! folders = false
@@ -31,10 +32,17 @@ pub enum Plugin {
     History,
     /// Temas de colores, pestaña «Temas» del panel derecho.
     Themes,
+    /// Fuente del terminal, pestaña «Fuentes» del panel derecho.
+    Fonts,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 3] = [Plugin::Folders, Plugin::History, Plugin::Themes];
+    pub const ALL: [Plugin; 4] = [
+        Plugin::Folders,
+        Plugin::History,
+        Plugin::Themes,
+        Plugin::Fonts,
+    ];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
     pub fn id(self) -> &'static str {
@@ -42,6 +50,7 @@ impl Plugin {
             Plugin::Folders => "folders",
             Plugin::History => "history",
             Plugin::Themes => "themes",
+            Plugin::Fonts => "fonts",
         }
     }
 
@@ -50,6 +59,7 @@ impl Plugin {
             Plugin::Folders => "Carpetas",
             Plugin::History => "Historial de comandos",
             Plugin::Themes => "Temas",
+            Plugin::Fonts => "Fuentes",
         }
     }
 
@@ -64,13 +74,16 @@ impl Plugin {
             Plugin::Themes => {
                 "Paletas de colores incorporadas y de ~/.config/termita/themes/, en el panel derecho."
             }
+            Plugin::Fonts => {
+                "Fuentes monoespaciadas instaladas, con vista previa, en el panel derecho."
+            }
         }
     }
 
     /// ¿Está activo si el usuario no ha dicho nada?
     pub fn enabled_by_default(self) -> bool {
         match self {
-            Plugin::Folders | Plugin::History | Plugin::Themes => true,
+            Plugin::Folders | Plugin::History | Plugin::Themes | Plugin::Fonts => true,
         }
     }
 }
@@ -83,6 +96,8 @@ pub struct PluginStates {
     /// el valor suelto se escriba antes de la tabla `[enabled]`. Se guarda el
     /// texto tal cual para no perder una elección que hoy no se reconoce.
     theme: Option<String>,
+    /// Familia de la fuente elegida; `None` es la de `config.toml`.
+    font: Option<String>,
     /// Solo los plugins cuyo estado eligió el usuario. Se guardan también los
     /// identificadores desconocidos, para no perderlos al reescribir el archivo.
     enabled: BTreeMap<String, bool>,
@@ -110,6 +125,15 @@ impl PluginStates {
 
     pub fn set_theme(&mut self, id: &ThemeId) {
         self.theme = Some(id.key());
+    }
+
+    /// Fuente elegida; `None` es la predeterminada (la de `config.toml`).
+    pub fn font(&self) -> Option<&str> {
+        self.font.as_deref()
+    }
+
+    pub fn set_font(&mut self, family: Option<&str>) {
+        self.font = family.map(str::to_owned);
     }
 
     /// Ruta del archivo de estado (`~/.config/termita/plugins.toml` en Linux).
@@ -244,6 +268,21 @@ mod tests {
         let states = PluginStates::from_toml("theme = \"builtin:ya-no-existe\"\n").unwrap();
         assert_eq!(states.theme(), ThemeId::DEFAULT);
         assert!(states.to_toml().unwrap().contains("builtin:ya-no-existe"));
+    }
+
+    #[test]
+    fn fuentes_activo_por_defecto_y_guardado() {
+        let mut states = PluginStates::default();
+        assert!(states.is_enabled(Plugin::Fonts));
+        assert_eq!(states.font(), None);
+        states.set_font(Some("Fira Code"));
+        states.set_enabled(Plugin::Themes, false);
+        let text = states.to_toml().unwrap();
+        assert!(text.contains("font = \"Fira Code\""));
+        let back = PluginStates::from_toml(&text).unwrap();
+        assert_eq!(back.font(), Some("Fira Code"));
+        states.set_font(None);
+        assert!(!states.to_toml().unwrap().contains("font"));
     }
 
     #[test]

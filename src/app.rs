@@ -16,10 +16,11 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::{canvas, column, container, mouse_area, pin, row, stack};
-use iced::{Element, Event, Fill, Font, Point, Size, Subscription, Task, Theme, window};
+use iced::{Element, Event, Fill, Point, Size, Subscription, Task, Theme, window};
 
 use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
+use crate::fonts;
 use crate::history::History;
 use crate::input;
 use crate::plugin_panel::{self, PanelContent, PanelTab};
@@ -43,10 +44,14 @@ pub struct Termita {
     colors: ColorScheme,
     /// Temas disponibles (incorporados y de la carpeta del usuario).
     themes: Vec<ThemeEntry>,
+    /// Familias monoespaciadas instaladas (plugin «Fuentes»).
+    fonts: Vec<String>,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
     /// Historial de comandos; `None` con el plugin desactivado.
     history: Option<History>,
+    /// Medidas de la celda con la fuente efectiva: la elegida en el plugin
+    /// «Fuentes» o, sin ella, la de `config.toml`.
     metrics: CellMetrics,
     /// Todas las sesiones abiertas, sea cual sea su ventana.
     sessions: HashMap<SessionId, Tab>,
@@ -179,17 +184,17 @@ pub enum Message {
     RefreshThemes,
     /// Aplica un tema a todas las ventanas.
     ApplyTheme(ThemeId),
+    /// Cambia la fuente de todas las ventanas; `None` es la predeterminada.
+    ApplyFont(Option<String>),
 }
 
 impl Termita {
     /// Crea el estado y abre la primera ventana.
     pub fn boot(config: Config) -> (Self, Task<Message>) {
-        let font = match &config.font.family {
-            // `Font` necesita un nombre `'static`; se reserva una sola vez al arrancar.
-            Some(family) => Font::with_name(Box::leak(family.clone().into_boxed_str())),
-            None => Font::MONOSPACE,
-        };
-        let metrics = CellMetrics::measure(font, config.font.size);
+        let metrics = CellMetrics::measure(
+            fonts::font_for(config.font.family.as_deref()),
+            config.font.size,
+        );
 
         let plugins = PluginStates::load();
         let history = plugins.is_enabled(Plugin::History).then(History::load);
@@ -199,6 +204,7 @@ impl Termita {
             config,
             colors,
             themes,
+            fonts: fonts::system_monospace_families(),
             plugins,
             history,
             metrics,
@@ -216,6 +222,7 @@ impl Termita {
                 );
             }
         }
+        app.apply_font();
 
         let size = app.default_window_size();
         let task = match app.spawn_session(std::env::current_dir().ok(), None, size) {
@@ -485,6 +492,13 @@ impl Termita {
                     }
                 }
             }
+            Message::ApplyFont(family) => {
+                self.plugins.set_font(family.as_deref());
+                self.apply_font();
+                if let Err(err) = self.plugins.save() {
+                    tracing::warn!("no se pudo guardar la fuente elegida: {err:#}");
+                }
+            }
             Message::EnterDirectory(window, path) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
@@ -577,8 +591,10 @@ impl Termita {
         body = body.push(terminal);
         if plugin_panel_open && let Some(state) = state {
             let themes_enabled = self.plugins.is_enabled(Plugin::Themes);
+            let fonts_enabled = self.plugins.is_enabled(Plugin::Fonts);
             let tab = match state.plugin_panel_tab {
                 PanelTab::Themes if !themes_enabled => PanelTab::Plugins,
+                PanelTab::Fonts if !fonts_enabled => PanelTab::Plugins,
                 tab => tab,
             };
             let active_theme = self.plugins.theme();
@@ -590,6 +606,10 @@ impl Termita {
                     states: &self.plugins,
                     themes: &self.themes,
                     active_theme,
+                    fonts_enabled,
+                    fonts: &self.fonts,
+                    active_font: self.chosen_font(),
+                    default_font: self.config.font.family.as_deref(),
                 },
                 &self.colors,
             ));
@@ -869,8 +889,12 @@ impl Termita {
             }
             Plugin::Themes => {
                 self.colors = self.config.colors.clone();
-                for state in self.windows.values_mut() {
-                    state.plugin_panel_tab = PanelTab::Plugins;
+                self.close_panel_tab(PanelTab::Themes);
+            }
+            Plugin::Fonts => {
+                self.apply_font();
+                if !enabled {
+                    self.close_panel_tab(PanelTab::Fonts);
                 }
             }
         }
@@ -883,6 +907,44 @@ impl Termita {
         if let Err(err) = self.plugins.save() {
             tracing::warn!("no se pudo guardar el estado de los plugins: {err:#}");
         }
+    }
+
+    /// Las ventanas que muestran esa pestaña del panel derecho vuelven a
+    /// «Plugins» (su plugin se acaba de desactivar).
+    fn close_panel_tab(&mut self, tab: PanelTab) {
+        for state in self.windows.values_mut() {
+            if state.plugin_panel_tab == tab {
+                state.plugin_panel_tab = PanelTab::Plugins;
+            }
+        }
+    }
+
+    /// Fuente elegida en el plugin «Fuentes», si está activo y sigue
+    /// instalada. `None` es la predeterminada.
+    fn chosen_font(&self) -> Option<&str> {
+        if !self.plugins.is_enabled(Plugin::Fonts) {
+            return None;
+        }
+        self.plugins
+            .font()
+            .filter(|family| self.fonts.iter().any(|known| known == family))
+    }
+
+    /// Vuelve a medir la celda con la fuente efectiva. Cada terminal visible
+    /// nota el cambio de medidas y recalcula sus filas y columnas; las
+    /// pestañas ocultas lo hacen al mostrarse.
+    fn apply_font(&mut self) {
+        if self.plugins.is_enabled(Plugin::Fonts)
+            && let Some(saved) = self.plugins.font()
+            && self.chosen_font().is_none()
+        {
+            tracing::warn!(
+                "la fuente guardada «{saved}» no está instalada o no es monoespaciada; \
+                 se usa la predeterminada"
+            );
+        }
+        let family = self.chosen_font().or(self.config.font.family.as_deref());
+        self.metrics = CellMetrics::measure(fonts::font_for(family), self.config.font.size);
     }
 
     /// Aplica el tema guardado si existe y es válido. Devuelve si se aplicó.

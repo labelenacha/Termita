@@ -3,7 +3,9 @@
 //! Se abre desde la entrada «Plugins» del menú de Termita. Tiene dos pestañas:
 //! «Plugins», con un interruptor por plugin (el cambio afecta a todas las
 //! ventanas y se guarda en disco), y «Temas», con la lista de temas del plugin
-//! del mismo nombre; un clic aplica el tema a todas las ventanas.
+//! del mismo nombre; un clic aplica el tema a todas las ventanas. El plugin
+//! «Fuentes» añade su propia pestaña, con las fuentes monoespaciadas
+//! instaladas escritas en su propio estilo.
 
 use iced::widget::text::Shaping;
 use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
@@ -11,6 +13,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
+use crate::fonts;
 use crate::plugins::{Plugin, PluginStates};
 use crate::sidebar::{Palette, row_style};
 use crate::terminal_view::color;
@@ -27,6 +30,8 @@ pub enum PanelTab {
     Plugins,
     /// La aporta el plugin «Temas»; solo existe con él activo.
     Themes,
+    /// La aporta el plugin «Fuentes»; solo existe con él activo.
+    Fonts,
 }
 
 impl PanelTab {
@@ -34,6 +39,7 @@ impl PanelTab {
         match self {
             PanelTab::Plugins => "PLUGINS",
             PanelTab::Themes => "TEMAS",
+            PanelTab::Fonts => "FUENTES",
         }
     }
 }
@@ -46,6 +52,14 @@ pub struct PanelContent<'a> {
     pub states: &'a PluginStates,
     pub themes: &'a [ThemeEntry],
     pub active_theme: ThemeId,
+    /// ¿Está activo el plugin «Fuentes» (y por tanto su pestaña)?
+    pub fonts_enabled: bool,
+    /// Familias monoespaciadas instaladas.
+    pub fonts: &'a [String],
+    /// Fuente elegida; `None` es la predeterminada.
+    pub active_font: Option<&'a str>,
+    /// Familia de la predeterminada (`[font]` de `config.toml`), si hay.
+    pub default_font: Option<&'a str>,
 }
 
 pub fn view<'a>(
@@ -60,11 +74,18 @@ pub fn view<'a>(
         states,
         themes,
         active_theme,
+        fonts_enabled,
+        fonts,
+        active_font,
+        default_font,
     } = content;
 
     let mut tabs = vec![PanelTab::Plugins];
     if themes_enabled {
         tabs.push(PanelTab::Themes);
+    }
+    if fonts_enabled {
+        tabs.push(PanelTab::Fonts);
     }
     let tab_buttons = tabs
         .into_iter()
@@ -114,6 +135,7 @@ pub fn view<'a>(
                 .map(|entry| theme_row(entry, *entry.id() == active_theme, palette));
             column![].extend(rows).spacing(2).padding([0, 8]).into()
         }
+        PanelTab::Fonts => font_list(fonts, active_font, default_font, palette),
     };
 
     container(column![header, scrollable(list).width(Fill).height(Fill)])
@@ -151,6 +173,99 @@ fn tab_button<'a>(
     button(label)
         .padding([3, 7])
         .on_press(Message::PluginPanelTabSelected(window, tab))
+        .style(move |_theme, status| row_style(status, active, palette))
+        .into()
+}
+
+/// Texto de muestra de cada fuente: letras, cifras y los signos que más
+/// cambian entre fuentes de programación (y sus ligaduras, si las tiene).
+const FONT_SAMPLE: &str = "AaBbGg 0O1lI {}[] => != -> ~/";
+/// Tamaño de la vista previa (algo mayor que el resto del panel).
+const PREVIEW_SIZE: f32 = 15.0;
+
+/// Lista de fuentes: primero la predeterminada y después las instaladas.
+fn font_list<'a>(
+    fonts: &'a [String],
+    active: Option<&'a str>,
+    default_font: Option<&'a str>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let default_origin = match default_font {
+        Some(family) => format!("config.toml · {family}"),
+        None => "config.toml · del sistema".to_owned(),
+    };
+    let default_row = font_row(
+        "Predeterminada".to_owned(),
+        default_origin,
+        fonts::font_for(default_font),
+        active.is_none(),
+        Message::ApplyFont(None),
+        palette,
+    );
+    let installed = fonts.iter().map(|family| {
+        font_row(
+            family.clone(),
+            String::new(),
+            fonts::font_for(Some(family)),
+            active == Some(family.as_str()),
+            Message::ApplyFont(Some(family.clone())),
+            palette,
+        )
+    });
+    let mut list = column![default_row].extend(installed).spacing(2);
+    if fonts.is_empty() {
+        list = list.push(
+            container(
+                text("No se encontraron fuentes monoespaciadas instaladas.")
+                    .size(FONT_SIZE - 1.0)
+                    .color(color(palette.dim_text)),
+            )
+            .padding([6, 8]),
+        );
+    }
+    list.padding([0, 8]).into()
+}
+
+/// Fila de una fuente: su nombre y una muestra, ambos escritos con ella.
+fn font_row<'a>(
+    name: String,
+    origin: String,
+    font: iced::Font,
+    active: bool,
+    on_press: Message,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let name = text(name)
+        .size(PREVIEW_SIZE)
+        .shaping(Shaping::Advanced)
+        .color(color(palette.text))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..font
+        })
+        .width(Fill);
+    let mut title = row![name].align_y(Alignment::Center).spacing(8);
+    if !origin.is_empty() {
+        title = title.push(
+            text(origin)
+                .size(FONT_SIZE - 2.0)
+                .shaping(Shaping::Advanced)
+                .color(color(palette.dim_text)),
+        );
+    }
+    let sample = text(FONT_SAMPLE)
+        .size(PREVIEW_SIZE - 2.0)
+        .shaping(Shaping::Advanced)
+        .font(font)
+        .color(color(palette.dim_text));
+    button(column![title, sample].spacing(3))
+        .width(Fill)
+        .padding([6, 8])
+        .on_press(on_press)
         .style(move |_theme, status| row_style(status, active, palette))
         .into()
 }

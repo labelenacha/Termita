@@ -85,7 +85,8 @@ const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// Estado interno del widget entre frames.
 #[derive(Default)]
 pub struct ViewState {
-    last: Option<(SessionId, Size)>,
+    /// Última sesión, tamaño y medidas de celda notificados.
+    last: Option<(SessionId, Size, (f32, f32))>,
     /// Hay una selección en curso (botón izquierdo pulsado).
     selecting: bool,
     /// Última celda notificada durante el arrastre, para no repetir mensajes.
@@ -143,7 +144,9 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
 
         // Cualquier evento (incluido el de redibujado) sirve para detectar
         // que el layout cambió el tamaño del widget.
-        let current = (id, bounds.size());
+        // También un cambio de fuente (otras medidas de celda) obliga a
+        // recalcular filas y columnas.
+        let current = (id, bounds.size(), (self.metrics.width, self.metrics.height));
         if state.last != Some(current) {
             state.last = Some(current);
             state.selecting = false;

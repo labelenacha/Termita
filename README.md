@@ -52,8 +52,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
   - [x] Plugin «Historial de comandos» (activo por defecto): pestaña «Historial» del panel lateral con cada comando, su fecha y hora y si terminó bien (✓) o con error (✗ y su código). Se guarda en `~/.local/share/termita/history.tsv`.
   - [x] El panel lateral tiene una pestaña por plugin activo; sin ninguno, desaparece su botón.
   - [x] Plugin «Temas» (activo por defecto): pestaña «Temas» del panel derecho con los temas incorporados y los de `~/.config/termita/themes/`; un clic aplica el tema a todas las ventanas y se recuerda entre arranques.
+  - [x] Plugin «Fuentes» (activo por defecto): pestaña «Fuentes» del panel derecho con las fuentes monoespaciadas instaladas, cada una escrita en su propio estilo; un clic cambia la fuente de todas las ventanas sin reiniciar las sesiones y se recuerda entre arranques.
 - [ ] Plugins iniciales básicos:
-  - [ ] Temas (colores, fuentes). *Colores hechos; faltan las fuentes.*
+  - [x] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
 
 ### Hito 6 — Paneles divididos
@@ -128,6 +129,7 @@ En el panel derecho (flecha del extremo derecho de la barra → **Plugins**):
 
 - **PLUGINS**: un interruptor por plugin para activarlo o desactivarlo; el cambio afecta a todas las ventanas.
 - **TEMAS** (con el plugin «Temas» activo): lista de temas con una tira de sus colores; el activo va resaltado. **Clic en un tema**: aplicarlo a todas las ventanas. **`⟳`**: volver a leer la carpeta de temas. Ver [Temas](#temas).
+- **FUENTES** (con el plugin «Fuentes» activo): fuentes monoespaciadas instaladas, cada una con su nombre y una línea de muestra escritos en ella; la activa va resaltada. **Clic en una fuente**: usarla en todas las ventanas. Ver [Fuentes](#fuentes).
 - **`×`**: cerrar el panel.
 
 Cada pestaña lanza siempre `fish`, independientemente de `$SHELL`.
@@ -144,6 +146,7 @@ renderer = "software"       # "gpu" para dibujar con la GPU (más memoria)
 
 [font]
 family = "JetBrains Mono"   # si se omite, usa la fuente monoespaciada del sistema
+                            # (la elegida en el plugin «Fuentes» tiene prioridad)
 size = 15.0
 
 [window]
@@ -181,6 +184,12 @@ normal = ["#282a2e", "#a54242", "#8c9440", "#de935f", "#5f819d", "#85678f", "#5e
 ```
 
 La carpeta se vuelve a leer al abrir la pestaña y con `⟳`, que también reaplica el tema activo (útil al editar su archivo). Los archivos con errores aparecen atenuados, con el motivo en una línea (por ejemplo, ``línea 2: color inválido `rojo`, se espera "#rrggbb"``), y no se pueden aplicar.
+
+### Fuentes
+
+Con el plugin «Fuentes» activo, la pestaña «Fuentes» del panel derecho lista las fuentes monoespaciadas instaladas en el sistema (las que no tienen letras, como las de emojis o de símbolos de Powerline, no aparecen). Cada fila muestra el nombre y una línea de muestra escritos en esa fuente. La primera, «Predeterminada», es la de `[font]` de `config.toml`.
+
+La fuente elegida se guarda en `plugins.toml` (`font = "…"`) y tiene prioridad sobre `[font]`; el tamaño sigue siendo el de `config.toml`. Al cambiarla, cada terminal recalcula sus filas y columnas sin reiniciar la shell. Si la fuente guardada deja de estar instalada, o se desactiva el plugin, se vuelve a la predeterminada.
 
 ## Tests
 
