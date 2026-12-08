@@ -124,6 +124,12 @@ En el panel lateral de carpetas:
 - **`⟳`**: volver a leer el árbol del disco.
 - Por defecto se ocultan los archivos ocultos y lo que excluye `.gitignore` (configurable).
 
+En el panel derecho (flecha del extremo derecho de la barra → **Plugins**):
+
+- **PLUGINS**: un interruptor por plugin para activarlo o desactivarlo; el cambio afecta a todas las ventanas.
+- **TEMAS** (con el plugin «Temas» activo): lista de temas con una tira de sus colores; el activo va resaltado. **Clic en un tema**: aplicarlo a todas las ventanas. **`⟳`**: volver a leer la carpeta de temas. Ver [Temas](#temas).
+- **`×`**: cerrar el panel.
+
 Cada pestaña lanza siempre `fish`, independientemente de `$SHELL`.
 
 Al sacar una pestaña, su shell sigue en marcha con todo su historial. Una pestaña se cierra cuando termina su shell (por ejemplo, con `exit`); una ventana, cuando se queda sin pestañas; y Termita, al cerrarse la última ventana.
@@ -174,7 +180,7 @@ foreground = "#c5c8c6"
 normal = ["#282a2e", "#a54242", "#8c9440", "#de935f", "#5f819d", "#85678f", "#5e8d87", "#707880"]
 ```
 
-La carpeta se vuelve a leer al abrir la pestaña y con `⟳`, que también reaplica el tema activo (útil al editar su archivo). Los archivos con errores aparecen atenuados con el motivo y no se pueden aplicar.
+La carpeta se vuelve a leer al abrir la pestaña y con `⟳`, que también reaplica el tema activo (útil al editar su archivo). Los archivos con errores aparecen atenuados, con el motivo en una línea (por ejemplo, ``línea 2: color inválido `rojo`, se espera "#rrggbb"``), y no se pueden aplicar.
 
 ## Tests
 
