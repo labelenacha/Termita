@@ -47,6 +47,8 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 
 ### Hito 5 — Plugins
 - [ ] Sistema de plugins para extender la terminal.
+  - [x] Panel derecho de plugins (menú de Termita → Plugins) para activarlos y desactivarlos; el estado se guarda en `~/.config/termita/plugins.toml`.
+  - [x] Plugin «Carpetas» (instalado y activo por defecto): al desactivarlo desaparece el panel lateral de carpetas.
 - [ ] Plugins iniciales básicos:
   - [ ] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).

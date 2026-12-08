@@ -5,6 +5,8 @@ mod colors;
 mod config;
 mod file_tree;
 mod input;
+mod plugin_panel;
+mod plugins;
 mod session;
 mod sidebar;
 mod tab_bar;

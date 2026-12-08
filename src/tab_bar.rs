@@ -1,13 +1,15 @@
 //! Barra de pestañas de una ventana.
 //!
-//! - Icono de la izquierda: abre o cierra el panel lateral.
+//! - Icono de la izquierda: abre o cierra el panel lateral (solo si el plugin
+//!   de carpetas está activo).
 //! - Clic en una pestaña: la activa. Mantener pulsado y soltar fuera de la
 //!   ventana: la saca a una ventana nueva.
 //! - Clic derecho: saca la pestaña a una ventana nueva.
 //! - Clic central o `×`: cierra la pestaña.
 //! - `+`: abre una pestaña nueva.
 //! - Flecha del extremo derecho: abre el menú de Termita (configuración,
-//!   plugins, información). Por ahora las entradas no hacen nada.
+//!   plugins, información). «Plugins» abre el panel derecho de plugins; el
+//!   resto todavía no hace nada.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::Wrapping;
@@ -90,17 +92,23 @@ pub fn view<'a>(
     window: window::Id,
     tabs: Vec<TabLabel>,
     active: usize,
-    sidebar_open: bool,
+    // Estado del panel lateral, o `None` si el plugin de carpetas está
+    // desactivado (entonces no se muestra su botón).
+    sidebar_open: Option<bool>,
     menu_open: bool,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
 
-    let toggle = container(sidebar::toggle_button(window, sidebar_open, scheme))
-        .height(Fill)
-        .padding(iced::Padding::ZERO.right(4))
-        .align_y(Alignment::Center);
-    let mut bar = row![toggle].spacing(1).height(Fill).align_y(Alignment::End);
+    let mut bar = row![].spacing(1).height(Fill).align_y(Alignment::End);
+    if let Some(open) = sidebar_open {
+        bar = bar.push(
+            container(sidebar::toggle_button(window, open, scheme))
+                .height(Fill)
+                .padding(iced::Padding::ZERO.right(4))
+                .align_y(Alignment::Center),
+        );
+    }
     for (index, tab) in tabs.into_iter().enumerate() {
         bar = bar.push(tab_view(window, tab, index == active, palette));
     }

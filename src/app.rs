@@ -21,6 +21,8 @@ use iced::{Element, Event, Fill, Font, Point, Size, Subscription, Task, Theme, w
 use crate::config::Config;
 use crate::file_tree::{FileTree, TreeOptions};
 use crate::input;
+use crate::plugin_panel;
+use crate::plugins::{Plugin, PluginStates};
 use crate::session::{Session, SessionEvent, SessionId, SessionOptions, TerminalSize};
 use crate::sidebar;
 use crate::tab_bar::{self, MenuItem, TabLabel};
@@ -33,6 +35,8 @@ const DEFAULT_TAB_TITLE: &str = "Terminal";
 /// Estado de la aplicación.
 pub struct Termita {
     config: Config,
+    /// Qué plugins están activos (común a todas las ventanas).
+    plugins: PluginStates,
     metrics: CellMetrics,
     /// Todas las sesiones abiertas, sea cual sea su ventana.
     sessions: HashMap<SessionId, Tab>,
@@ -68,6 +72,8 @@ struct WindowState {
     menu: Option<(PathBuf, Point)>,
     /// ¿Está desplegado el menú de Termita (flecha de la barra)?
     app_menu: bool,
+    /// ¿Está abierto el panel derecho de plugins?
+    plugin_panel: bool,
 }
 
 impl WindowState {
@@ -82,6 +88,7 @@ impl WindowState {
             sidebar_cursor: Point::ORIGIN,
             menu: None,
             app_menu: false,
+            plugin_panel: false,
         }
     }
 
@@ -144,6 +151,10 @@ pub enum Message {
     AppMenuSelected(window::Id, MenuItem),
     /// Hacer `cd` a una carpeta en la pestaña activa.
     EnterDirectory(window::Id, PathBuf),
+    /// Abre o cierra el panel de plugins de una ventana.
+    TogglePluginPanel(window::Id),
+    /// Activa o desactiva un plugin.
+    SetPluginEnabled(Plugin, bool),
 }
 
 impl Termita {
@@ -158,6 +169,7 @@ impl Termita {
 
         let mut app = Self {
             config,
+            plugins: PluginStates::load(),
             metrics,
             sessions: HashMap::new(),
             workspace: Workspace::default(),
@@ -386,9 +398,24 @@ impl Termita {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.app_menu = false;
                 }
-                // Las vistas de cada entrada todavía no existen.
-                tracing::info!("menú: «{}» aún no está implementado", item.label());
+                match item {
+                    MenuItem::Plugins => {
+                        if let Some(state) = self.windows.get_mut(&window) {
+                            state.plugin_panel = true;
+                        }
+                    }
+                    // Las vistas del resto de entradas todavía no existen.
+                    MenuItem::Settings | MenuItem::About => {
+                        tracing::info!("menú: «{}» aún no está implementado", item.label());
+                    }
+                }
             }
+            Message::TogglePluginPanel(window) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.plugin_panel = !state.plugin_panel;
+                }
+            }
+            Message::SetPluginEnabled(plugin, enabled) => self.set_plugin_enabled(plugin, enabled),
             Message::EnterDirectory(window, path) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
@@ -424,13 +451,15 @@ impl Termita {
             })
             .collect();
         let state = self.windows.get(&window);
-        let sidebar_open = state.is_some_and(|state| state.sidebar_open);
+        let folders = self.plugins.is_enabled(Plugin::Folders);
+        let sidebar_open = folders && state.is_some_and(|state| state.sidebar_open);
+        let plugin_panel_open = state.is_some_and(|state| state.plugin_panel);
         let app_menu_open = state.is_some_and(|state| state.app_menu);
         let bar = tab_bar::view(
             window,
             labels,
             tabs.active_index(),
-            sidebar_open,
+            folders.then_some(sidebar_open),
             app_menu_open,
             &self.config.colors,
         );
@@ -459,13 +488,24 @@ impl Termita {
                 ..container::Style::default()
             });
 
-        let body: Element<'_, Message> = if sidebar_open {
+        let mut body = row![];
+        if sidebar_open {
             let tree = state.and_then(|state| state.tree.as_ref());
-            let panel = sidebar::view(window, tree, self.config.sidebar.width, &self.config.colors);
-            row![panel, terminal].into()
-        } else {
-            terminal.into()
-        };
+            body = body.push(sidebar::view(
+                window,
+                tree,
+                self.config.sidebar.width,
+                &self.config.colors,
+            ));
+        }
+        body = body.push(terminal);
+        if plugin_panel_open {
+            body = body.push(plugin_panel::view(
+                window,
+                &self.plugins,
+                &self.config.colors,
+            ));
+        }
 
         let content = column![bar, body];
         let menu: Option<(Element<'_, Message>, Point)> = match state {
@@ -658,6 +698,10 @@ impl Termita {
     }
 
     fn toggle_sidebar(&mut self, window: window::Id) {
+        // Sin el plugin de carpetas no hay panel lateral que abrir.
+        if !self.plugins.is_enabled(Plugin::Folders) {
+            return;
+        }
         let options = self.tree_options();
         let cwd = self.active_working_directory(window);
         let Some(state) = self.windows.get_mut(&window) else {
@@ -675,6 +719,9 @@ impl Termita {
     /// de la pestaña activa de su ventana. Leer el directorio de la shell es
     /// barato (`/proc/<pid>/cwd`), así que se comprueba tras cada mensaje.
     fn sync_trees(&mut self) {
+        if !self.plugins.is_enabled(Plugin::Folders) {
+            return;
+        }
         let options = self.tree_options();
         let open: Vec<window::Id> = self
             .windows
@@ -694,6 +741,28 @@ impl Termita {
                     None => state.tree = Some(FileTree::new(cwd, options)),
                 }
             }
+        }
+    }
+
+    /// Activa o desactiva un plugin en todas las ventanas y lo guarda en disco.
+    fn set_plugin_enabled(&mut self, plugin: Plugin, enabled: bool) {
+        if self.plugins.is_enabled(plugin) == enabled {
+            return;
+        }
+        self.plugins.set_enabled(plugin, enabled);
+        match plugin {
+            Plugin::Folders if !enabled => {
+                // Se cierran los paneles y se suelta la memoria de los árboles.
+                for state in self.windows.values_mut() {
+                    state.sidebar_open = false;
+                    state.tree = None;
+                    state.menu = None;
+                }
+            }
+            Plugin::Folders => {}
+        }
+        if let Err(err) = self.plugins.save() {
+            tracing::warn!("no se pudo guardar el estado de los plugins: {err:#}");
         }
     }
 
