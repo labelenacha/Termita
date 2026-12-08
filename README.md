@@ -102,6 +102,8 @@ En el panel lateral de carpetas:
 - **`⟳`**: volver a leer el árbol del disco.
 - Por defecto se ocultan los archivos ocultos y lo que excluye `.gitignore` (configurable).
 
+Cada pestaña lanza siempre `fish`, independientemente de `$SHELL`.
+
 Al sacar una pestaña, su shell sigue en marcha con todo su historial. Una pestaña se cierra cuando termina su shell (por ejemplo, con `exit`); una ventana, cuando se queda sin pestañas; y Termita, al cerrarse la última ventana.
 
 ## Configuración
@@ -110,6 +112,7 @@ Termita lee `~/.config/termita/config.toml`. Todos los campos son opcionales:
 
 ```toml
 scrollback = 10000
+renderer = "software"       # "gpu" para dibujar con la GPU (más memoria)
 
 [font]
 family = "JetBrains Mono"   # si se omite, usa la fuente monoespaciada del sistema

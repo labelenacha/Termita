@@ -21,6 +21,21 @@ pub struct Config {
     pub sidebar: SidebarConfig,
     /// Líneas máximas de historial (scrollback).
     pub scrollback: usize,
+    /// Cómo se dibujan las ventanas.
+    pub renderer: Renderer,
+}
+
+/// Motor de dibujo de las ventanas.
+///
+/// El software (`tiny-skia`) evita cargar los drivers de la GPU, que son la
+/// mayor parte de la memoria del proceso (~150 MB menos), con el mismo
+/// resultado visual. La GPU (`wgpu`) gasta algo menos de CPU con mucha salida.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Renderer {
+    #[default]
+    Software,
+    Gpu,
 }
 
 impl Default for Config {
@@ -31,6 +46,7 @@ impl Default for Config {
             colors: ColorScheme::default(),
             sidebar: SidebarConfig::default(),
             scrollback: 10_000,
+            renderer: Renderer::default(),
         }
     }
 }
@@ -264,10 +280,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.scrollback, 500);
+        assert_eq!(config.renderer, Renderer::Software);
         assert_eq!(config.font.family.as_deref(), Some("JetBrains Mono"));
         assert_eq!(config.font.size, FontConfig::default().size);
         assert_eq!(config.colors.background, Rgb::new(0, 0, 0));
         assert_eq!(config.colors.foreground, ColorScheme::default().foreground);
+    }
+
+    #[test]
+    fn parsea_el_renderizador() {
+        let gpu = Config::from_toml("renderer = \"gpu\"").unwrap();
+        assert_eq!(gpu.renderer, Renderer::Gpu);
+        assert!(Config::from_toml("renderer = \"vulkan\"").is_err());
     }
 
     #[test]

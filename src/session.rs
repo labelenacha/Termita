@@ -121,7 +121,7 @@ pub struct ViewportCell {
 /// Opciones para lanzar una sesión.
 #[derive(Debug, Clone, Default)]
 pub struct SessionOptions {
-    /// Programa y argumentos. `None` lanza la shell del usuario (`$SHELL`).
+    /// Programa y argumentos. `None` lanza `$SHELL` (Termita pasa siempre `fish`).
     pub shell: Option<(String, Vec<String>)>,
     pub working_directory: Option<PathBuf>,
     pub scrollback: usize,

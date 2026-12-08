@@ -738,9 +738,10 @@ impl Termita {
     ) -> Option<SessionId> {
         let size = terminal.unwrap_or_else(|| self.estimate_terminal_size(window_size));
         let options = SessionOptions {
+            // Termita usa siempre fish, sea cual sea `$SHELL`.
+            shell: Some(("fish".to_owned(), Vec::new())),
             scrollback: self.config.scrollback,
             working_directory,
-            ..SessionOptions::default()
         };
         match Session::spawn(options, size) {
             Ok(session) => {

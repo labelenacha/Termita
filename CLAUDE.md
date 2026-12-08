@@ -53,7 +53,7 @@ Decidido:
 
 | Capa | Tecnología | Uso |
 |---|---|---|
-| UI, ventanas y eventos | **`iced`** | Ventanas (incluido multi-ventana para el Hito 2), layout con paneles (Hito 4), renderizado por GPU. Arquitectura Elm: estado → `Message` → `update` → `view`. |
+| UI, ventanas y eventos | **`iced`** | Ventanas (incluido multi-ventana para el Hito 2), layout con paneles (Hito 4). Renderizado por software (`tiny-skia`) por defecto para ahorrar memoria; GPU (`wgpu`) opcional con `renderer = "gpu"`. Arquitectura Elm: estado → `Message` → `update` → `view`. |
 | Emulación del terminal + PTY | **`alacritty_terminal`** | Grid, scrollback, cursor, colores, parsing VT/ANSI y lanzamiento de la shell en un PTY (`alacritty_terminal::tty`). No usar `portable-pty` ni `vte` por separado. |
 | Configuración y temas | **`serde`** + **`toml`** | Estructura de configuración central deserializada desde TOML (`~/.config/termita/`). Base de los temas del Hito 5. |
 
@@ -70,7 +70,7 @@ Notas:
 
 | Módulo | Responsabilidad | ¿Depende de `iced`? |
 |---|---|---|
-| `src/main.rs` | Arranque: logs, carga de configuración, `iced::daemon` (multiventana; sale al cerrar la última ventana). | Sí |
+| `src/main.rs` | Arranque: logs, carga de configuración, elección del renderizador (`ICED_BACKEND`), `iced::daemon` (multiventana; sale al cerrar la última ventana). | Sí |
 | `src/app.rs` | Estado global: `sessions` (todas las sesiones, independientes de las ventanas) + `Workspace` + estado de UI por ventana. `Message`, `update`, `view(window)`, atajos, arrastre de pestañas, suscripciones (teclado, ratón, cierre de ventanas, una por sesión). | Sí |
 | `src/workspace.rs` | Modelo puro ventanas → pestañas (`Workspace<W, T>`): añadir, seleccionar, ciclar, cerrar, sacar a otra ventana. Mover una pestaña solo mueve su `SessionId`. | No |
 | `src/tab_bar.rs` | Barra de pestañas (icono del panel lateral, clic, arrastre, clic derecho/central, `×`, `+`). Colores derivados de la paleta. | Sí |
@@ -103,6 +103,9 @@ cargo fmt            # formatear
 ```
 
 ## Convenciones
+
+- La shell es siempre `fish` (fijada en `app.rs`), no `$SHELL`. No instalar ni configurar Powerlevel9k/10k.
+- Memoria: el grueso del RSS son los drivers de la GPU, no el código. No cambiar el renderizador por defecto a GPU sin medir (`VmRSS` de `/proc/<pid>/status`, en release).
 
 - Código formateado con `cargo fmt` y sin warnings de `cargo clippy`.
 - Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`).
