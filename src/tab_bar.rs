@@ -7,7 +7,7 @@
 //! - `+`: abre una pestaña nueva.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, mouse_area, row, text};
+use iced::widget::{button, container, mouse_area, row, text};
 use iced::{Alignment, Background, Border, Element, Fill, Length, mouse, window};
 
 use crate::app::Message;
@@ -17,9 +17,12 @@ use crate::terminal_view::color;
 
 /// Alto de la barra de pestañas en píxeles lógicos.
 pub const HEIGHT: f32 = 32.0;
-const MAX_TAB_WIDTH: f32 = 220.0;
+/// Ancho de cada pestaña: lo justo para un título recortado y el `×`.
+const TAB_WIDTH: f32 = 230.0;
 const MAX_TITLE_CHARS: usize = 26;
 const FONT_SIZE: f32 = 13.0;
+/// Radio de las esquinas superiores de cada pestaña.
+const TAB_RADIUS: f32 = 9.0;
 
 /// Lo que la barra necesita saber de cada pestaña.
 pub struct TabLabel {
@@ -32,10 +35,10 @@ pub struct TabLabel {
 struct Palette {
     bar: Rgb,
     active: Rgb,
-    hover: Rgb,
+    /// Fondo de las pestañas en segundo plano.
+    inactive: Rgb,
     text: Rgb,
     dim_text: Rgb,
-    accent: Rgb,
 }
 
 impl Palette {
@@ -44,10 +47,9 @@ impl Palette {
         Self {
             bar: scheme.background.mix(black, 0.35),
             active: scheme.background,
-            hover: scheme.background.mix(black, 0.15),
+            inactive: scheme.background.mix(black, 0.27),
             text: scheme.foreground,
             dim_text: scheme.foreground.mix(scheme.background, 0.45),
-            accent: scheme.cursor,
         }
     }
 }
@@ -114,32 +116,22 @@ fn tab_view<'a>(
         .align_y(Alignment::Center)
         .height(Fill);
 
-    // Línea de color sobre la pestaña activa.
-    let accent =
-        container(Space::new().width(Fill).height(2)).style(move |_theme| container::Style {
-            background: is_active.then(|| Background::Color(color(palette.accent))),
+    let body = container(label)
+        .padding([0, 10])
+        .width(Length::Fixed(TAB_WIDTH))
+        .height(Length::Fixed(HEIGHT - 4.0))
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(if is_active {
+                palette.active
+            } else {
+                palette.inactive
+            }))),
+            border: Border {
+                radius: iced::border::top(TAB_RADIUS),
+                ..Border::default()
+            },
             ..container::Style::default()
         });
-
-    let body = container(column![
-        accent,
-        container(label).padding([0, 10]).height(Fill)
-    ])
-    .width(Fill)
-    .max_width(MAX_TAB_WIDTH)
-    .height(Length::Fixed(HEIGHT - 4.0))
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(color(if is_active {
-            palette.active
-        } else {
-            palette.hover
-        }))),
-        border: Border {
-            radius: iced::border::top(6.0),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    });
 
     mouse_area(body)
         .on_press(Message::TabPressed(window, tab.id))
