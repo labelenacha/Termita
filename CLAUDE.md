@@ -7,7 +7,7 @@ Guía para Claude Code al trabajar en este repositorio.
 **Termita** es un emulador de terminal gráfico de uso personal, escrito en **Rust**.
 El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no adelantes funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: Hito 5.** Hitos 1, 2, 3 y 4 completados.
+**Hito activo: Hito 6.** Hitos 1, 2, 3, 4, 5 y 9 completados.
 
 ## Hitos
 
@@ -34,11 +34,11 @@ El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no 
 - Carpetas expandibles/colapsables.
 - El árbol sigue al directorio de trabajo de la pestaña activa: su raíz es ese directorio.
 
-### Hito 5 — Plugins (ACTIVO)
+### Hito 5 — Plugins (COMPLETADO)
 - Sistema de plugins para extender la terminal.
 - Plugins iniciales: temas (colores, fuentes) y ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
 
-### Hito 6 — Paneles divididos
+### Hito 6 — Paneles divididos (ACTIVO)
 - Dividir una pestaña en varios paneles (horizontal y vertical), cada uno con su propia sesión.
 - Cambiar el foco entre paneles, redimensionarlos y cerrarlos.
 - Un panel solo referencia un `SessionId` (como las pestañas en el Hito 2); el árbol del panel lateral sigue al panel con foco.
@@ -51,7 +51,7 @@ El proyecto se construye por hitos; trabaja siempre dentro del hito activo y no 
 - Agrupar cada comando con su salida en un bloque, usando las marcas de shell integration (OSC 133) que emite `fish`.
 - Saltar entre bloques, copiar solo la salida de un bloque y mostrar su estado (código de salida, duración).
 
-### Hito 9 — Historial de comandos
+### Hito 9 — Historial de comandos (COMPLETADO)
 - Historial de los comandos ejecutados, capturado con las marcas del Hito 8 (comando, directorio, código de salida, fecha).
 - Buscador del historial (difuso, como la paleta) para insertar o volver a ejecutar un comando.
 - Persistencia en disco (`~/.local/share/termita/`) compartida entre pestañas y ventanas.
