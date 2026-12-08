@@ -1,1 +1,26 @@
-/target
+# Artefactos de compilación de Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Perfilado y depuración
+perf.data*
+flamegraph.svg
+*.profraw
+*.profdata
+
+# Capturas de pruebas visuales
+/target/shots/
+
+# Configuración local de Claude Code
+.claude/settings.local.json
+
+# Editores e IDEs
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# Sistema
+.DS_Store

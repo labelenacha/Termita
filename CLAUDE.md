@@ -131,3 +131,4 @@ cargo fmt            # formatear
 - Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`).
 - Tests unitarios para la lógica que no depende de la ventana (parsing, estado del terminal, árbol de carpetas, carga de plugins).
 - Mantener actualizada la hoja de ruta del `README.md` al completar tareas de un hito.
+- Commits: no añadir la línea `Co-Authored-By` (ni ninguna otra atribución a Claude) en los mensajes de commit ni en los PR.

@@ -45,7 +45,22 @@ pub enum SessionEvent {
     Bell,
     /// La shell terminó.
     Exited,
+    /// La shell terminó de ejecutar un comando (ver [`FISH_INTEGRATION`]).
+    CommandFinished { command: String, status: i32 },
 }
+
+/// Prefijo de la secuencia de título con la que fish avisa del fin de un comando.
+const COMMAND_MARK: &str = "termita-cmd;";
+
+/// Código fish que Termita carga con `--init-command`: tras cada comando,
+/// emite un título especial (`OSC 2`) con el estado de salida y el comando
+/// codificado como URL. `alacritty_terminal` lo entrega como un cambio de
+/// título; [`EventProxy`] lo intercepta y nunca llega a mostrarse (fish pone
+/// su título de verdad justo después, al dibujar el prompt).
+pub const FISH_INTEGRATION: &str = "function __termita_postexec --on-event fish_postexec; \
+set -l s $status; \
+printf '\\e]2;termita-cmd;%s;%s\\a' $s (string escape --style=url -- $argv[1]); \
+end";
 
 /// Tamaño del terminal en celdas y en píxeles por celda.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +400,13 @@ impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         match event {
             Event::Wakeup => self.forward(SessionEvent::Wakeup),
-            Event::Title(title) => self.forward(SessionEvent::Title(title)),
+            Event::Title(title) => match parse_command_mark(&title) {
+                Some((status, command)) => {
+                    self.forward(SessionEvent::CommandFinished { command, status });
+                }
+                None if title.starts_with(COMMAND_MARK) => {}
+                None => self.forward(SessionEvent::Title(title)),
+            },
             Event::ResetTitle => self.forward(SessionEvent::ResetTitle),
             Event::Bell => self.forward(SessionEvent::Bell),
             Event::Exit | Event::ChildExit(_) => self.forward(SessionEvent::Exited),
@@ -404,6 +425,35 @@ impl EventListener for EventProxy {
             | Event::CursorBlinkingChange => {}
         }
     }
+}
+
+/// Interpreta el título especial de [`FISH_INTEGRATION`]:
+/// `termita-cmd;<estado>;<comando codificado como URL>`.
+fn parse_command_mark(title: &str) -> Option<(i32, String)> {
+    let rest = title.strip_prefix(COMMAND_MARK)?;
+    let (status, command) = rest.split_once(';')?;
+    let status = status.trim().parse().ok()?;
+    let command = percent_decode(command.trim())?;
+    let command = command.trim();
+    (!command.is_empty()).then(|| (status, command.to_owned()))
+}
+
+/// Decodifica `%XX` (UTF-8). Devuelve `None` si la secuencia es inválida.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Bytes para que la shell entre en `dir`: `Ctrl+E Ctrl+U` vacía la línea
@@ -452,6 +502,72 @@ mod tests {
         assert_eq!(
             cd_command(Path::new("/tmp/mi carpeta")),
             b"\x05\x15cd -- '/tmp/mi carpeta'\r"
+        );
+    }
+
+    #[test]
+    fn interpreta_la_marca_de_comando() {
+        assert_eq!(
+            parse_command_mark("termita-cmd;0;echo%20hola%3B%20ls%20%7C%20wc"),
+            Some((0, "echo hola; ls | wc".to_owned()))
+        );
+        assert_eq!(
+            parse_command_mark("termita-cmd;127;%C3%B1%0Afoo"),
+            Some((127, "ñ\nfoo".to_owned()))
+        );
+        assert_eq!(parse_command_mark("termita-cmd;1;"), None);
+        assert_eq!(parse_command_mark("termita-cmd;x;ls"), None);
+        assert_eq!(parse_command_mark("termita-cmd;0;%zz"), None);
+        assert_eq!(parse_command_mark("~/proyecto"), None);
+    }
+
+    #[test]
+    fn fish_avisa_de_cada_comando() {
+        if std::process::Command::new("fish")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return; // Sin fish no se puede probar la integración.
+        }
+        let options = SessionOptions {
+            shell: Some((
+                "fish".into(),
+                vec![
+                    "--no-config".into(),
+                    "--init-command".into(),
+                    FISH_INTEGRATION.into(),
+                ],
+            )),
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        let mut events = session.take_events().unwrap();
+        session.write("true\r");
+        session.write("false\r");
+        session.write("echo 'a b'\r");
+
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while seen.len() < 3 && Instant::now() < deadline {
+            match events.try_recv() {
+                Ok(SessionEvent::CommandFinished { command, status }) => {
+                    seen.push((command, status));
+                }
+                Ok(SessionEvent::Title(title)) => assert!(!title.starts_with(COMMAND_MARK)),
+                Ok(_) | Err(mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(mpsc::TryRecvError::Closed) => break,
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("true".to_owned(), 0),
+                ("false".to_owned(), 1),
+                ("echo 'a b'".to_owned(), 0),
+            ]
         );
     }
 

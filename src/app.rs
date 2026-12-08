@@ -23,7 +23,9 @@ use crate::file_tree::{FileTree, TreeOptions};
 use crate::input;
 use crate::plugin_panel;
 use crate::plugins::{Plugin, PluginStates};
-use crate::session::{Session, SessionEvent, SessionId, SessionOptions, TerminalSize};
+use crate::session::{
+    FISH_INTEGRATION, Session, SessionEvent, SessionId, SessionOptions, TerminalSize,
+};
 use crate::sidebar;
 use crate::tab_bar::{self, MenuItem, TabLabel};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
@@ -218,6 +220,8 @@ impl Termita {
                 match event {
                     // El redibujado ocurre automáticamente tras cada mensaje.
                     SessionEvent::Wakeup | SessionEvent::Bell => {}
+                    // El historial que los guarda todavía no existe.
+                    SessionEvent::CommandFinished { .. } => {}
                     SessionEvent::Title(title) => tab.title = Some(title),
                     SessionEvent::ResetTitle => tab.title = None,
                     SessionEvent::Exited => return self.close_tab(id),
@@ -847,7 +851,10 @@ impl Termita {
         let size = terminal.unwrap_or_else(|| self.estimate_terminal_size(window_size));
         let options = SessionOptions {
             // Termita usa siempre fish, sea cual sea `$SHELL`.
-            shell: Some(("fish".to_owned(), Vec::new())),
+            shell: Some((
+                "fish".to_owned(),
+                vec!["--init-command".to_owned(), FISH_INTEGRATION.to_owned()],
+            )),
             scrollback: self.config.scrollback,
             working_directory,
         };
