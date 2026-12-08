@@ -75,6 +75,14 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Exportar el historial a un archivo (botón del disquete).
 - [x] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
 
+### Hito 10 — Menú de configuración
+- [ ] Panel lateral derecho que se abre desde «Configuración» del menú de Termita.
+- [ ] Cambiar el tamaño de la fuente del terminal.
+- [ ] Ver y modificar los atajos de teclado.
+- [ ] Cambiar el tamaño de las pestañas.
+- [ ] Cambiar el padding del texto del terminal.
+- [ ] Aplicar los cambios al momento en todas las ventanas y recordarlos entre arranques.
+
 ## Requisitos
 
 - [Rust](https://www.rust-lang.org/tools/install) (toolchain estable) y `cargo`.
