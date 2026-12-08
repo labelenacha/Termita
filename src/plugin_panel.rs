@@ -1,35 +1,92 @@
 //! Panel lateral derecho con los plugins instalados.
 //!
-//! Se abre desde la entrada «Plugins» del menú de Termita. Cada plugin tiene
-//! un interruptor para activarlo o desactivarlo; el cambio afecta a todas las
-//! ventanas y se guarda en disco.
+//! Se abre desde la entrada «Plugins» del menú de Termita. Tiene dos pestañas:
+//! «Plugins», con un interruptor por plugin (el cambio afecta a todas las
+//! ventanas y se guarda en disco), y «Temas», con la lista de temas del plugin
+//! del mismo nombre; un clic aplica el tema a todas las ventanas.
 
 use iced::widget::text::Shaping;
-use iced::widget::{button, column, container, row, scrollable, text, toggler};
+use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
-use crate::config::ColorScheme;
+use crate::config::{ColorScheme, Rgb};
 use crate::plugins::{Plugin, PluginStates};
-use crate::sidebar::Palette;
+use crate::sidebar::{Palette, row_style};
 use crate::terminal_view::color;
+use crate::themes::{ThemeEntry, ThemeId};
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
 const FONT_SIZE: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 30.0;
 
+/// Pestañas del panel derecho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelTab {
+    Plugins,
+    /// La aporta el plugin «Temas»; solo existe con él activo.
+    Themes,
+}
+
+impl PanelTab {
+    fn label(self) -> &'static str {
+        match self {
+            PanelTab::Plugins => "PLUGINS",
+            PanelTab::Themes => "TEMAS",
+        }
+    }
+}
+
+/// Lo que muestra el panel.
+pub struct PanelContent<'a> {
+    pub tab: PanelTab,
+    /// ¿Está activo el plugin «Temas» (y por tanto su pestaña)?
+    pub themes_enabled: bool,
+    pub states: &'a PluginStates,
+    pub themes: &'a [ThemeEntry],
+    pub active_theme: ThemeId,
+}
+
 pub fn view<'a>(
     window: window::Id,
-    states: &PluginStates,
+    content: PanelContent<'a>,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
+    let PanelContent {
+        tab,
+        themes_enabled,
+        states,
+        themes,
+        active_theme,
+    } = content;
 
-    let title = text("PLUGINS")
-        .size(FONT_SIZE - 2.0)
-        .color(color(palette.dim_text))
-        .width(Fill);
+    let mut tabs = vec![PanelTab::Plugins];
+    if themes_enabled {
+        tabs.push(PanelTab::Themes);
+    }
+    let tab_buttons = tabs
+        .into_iter()
+        .map(|candidate| tab_button(window, candidate, candidate == tab, palette));
+    let mut header_row = row![]
+        .extend(tab_buttons)
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .push(Space::new().width(Fill));
+    if tab == PanelTab::Themes {
+        header_row = header_row.push(
+            button(
+                text("⟳")
+                    .size(FONT_SIZE)
+                    .shaping(Shaping::Advanced)
+                    .color(color(palette.dim_text)),
+            )
+            .padding([0, 7])
+            .on_press(Message::RefreshThemes)
+            .style(move |_theme, status| flat_button(status, palette)),
+        );
+    }
     let close = button(
         text("×")
             .size(FONT_SIZE + 2.0)
@@ -39,21 +96,134 @@ pub fn view<'a>(
     .padding([0, 7])
     .on_press(Message::TogglePluginPanel(window))
     .style(move |_theme, status| flat_button(status, palette));
-    let header = container(row![title, close].align_y(Alignment::Center))
-        .padding(iced::Padding::new(0.0).left(12).right(6))
+    let header = container(header_row.push(close))
+        .padding(iced::Padding::new(0.0).left(6).right(6))
         .height(HEADER_HEIGHT)
         .align_y(Alignment::Center);
 
-    let cards = Plugin::ALL
-        .into_iter()
-        .map(|plugin| card(plugin, states.is_enabled(plugin), palette));
-    let list = column![].extend(cards).spacing(6).padding([0, 8]);
+    let list: Element<'a, Message> = match tab {
+        PanelTab::Plugins => {
+            let cards = Plugin::ALL
+                .into_iter()
+                .map(|plugin| card(plugin, states.is_enabled(plugin), palette));
+            column![].extend(cards).spacing(6).padding([0, 8]).into()
+        }
+        PanelTab::Themes => {
+            let rows = themes
+                .iter()
+                .map(|entry| theme_row(entry, *entry.id() == active_theme, palette));
+            column![].extend(rows).spacing(2).padding([0, 8]).into()
+        }
+    };
 
     container(column![header, scrollable(list).width(Fill).height(Fill)])
         .width(Length::Fixed(WIDTH))
         .height(Fill)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.background))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Pestaña de la cabecera; la activa va resaltada (como en el panel izquierdo).
+fn tab_button<'a>(
+    window: window::Id,
+    tab: PanelTab,
+    active: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let label = text(tab.label())
+        .size(FONT_SIZE - 2.0)
+        .color(color(if active {
+            palette.text
+        } else {
+            palette.dim_text
+        }))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        });
+    button(label)
+        .padding([3, 7])
+        .on_press(Message::PluginPanelTabSelected(window, tab))
+        .style(move |_theme, status| row_style(status, active, palette))
+        .into()
+}
+
+/// Lado de cada muestra de color de la tira.
+const SWATCH: f32 = 14.0;
+
+/// Fila de un tema: nombre, origen y tira de colores (fondo + ANSI 0–7).
+/// Un archivo roto sale atenuado, con su error y sin poder aplicarse.
+fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<'a, Message> {
+    let origin = match entry.id() {
+        ThemeId::Builtin(_) => "incorporado".to_owned(),
+        ThemeId::File(file_name) => file_name.clone(),
+    };
+    let name = text(entry.name().to_owned())
+        .size(FONT_SIZE)
+        .shaping(Shaping::Advanced)
+        .color(color(match entry {
+            ThemeEntry::Valid(_) => palette.text,
+            ThemeEntry::Broken { .. } => palette.dim_text,
+        }))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        })
+        .width(Fill);
+    let origin = text(origin)
+        .size(FONT_SIZE - 2.0)
+        .shaping(Shaping::Advanced)
+        .color(color(palette.dim_text));
+    let title = row![name, origin].align_y(Alignment::Center).spacing(8);
+
+    match entry {
+        ThemeEntry::Valid(theme) => {
+            let swatches = std::iter::once(theme.colors.background)
+                .chain(theme.colors.normal)
+                .map(|rgb| swatch(rgb, palette));
+            let strip = row![].extend(swatches).spacing(2);
+            button(column![title, strip].spacing(5))
+                .width(Fill)
+                .padding([6, 8])
+                .on_press(Message::ApplyTheme(theme.id.clone()))
+                .style(move |_theme, status| row_style(status, active, palette))
+                .into()
+        }
+        ThemeEntry::Broken { error, .. } => {
+            let error = text(error.clone())
+                .size(FONT_SIZE - 2.0)
+                .shaping(Shaping::Advanced)
+                .color(color(palette.dim_text.mix(palette.background, 0.2)));
+            container(column![title, error].spacing(4))
+                .width(Fill)
+                .padding([6, 8])
+                .into()
+        }
+    }
+}
+
+fn swatch<'a>(rgb: Rgb, palette: Palette) -> Element<'a, Message> {
+    container(Space::new())
+        .width(SWATCH)
+        .height(SWATCH)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(rgb))),
+            border: Border {
+                color: color(palette.text.mix(palette.background, 0.8)),
+                width: 1.0,
+                radius: 2.0.into(),
+            },
             ..container::Style::default()
         })
         .into()

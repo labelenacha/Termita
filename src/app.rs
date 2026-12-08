@@ -18,11 +18,11 @@ use iced::mouse::{self, ScrollDelta};
 use iced::widget::{canvas, column, container, mouse_area, pin, row, stack};
 use iced::{Element, Event, Fill, Font, Point, Size, Subscription, Task, Theme, window};
 
-use crate::config::Config;
+use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
 use crate::history::History;
 use crate::input;
-use crate::plugin_panel;
+use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::session::{
     FISH_INTEGRATION, Session, SessionEvent, SessionId, SessionOptions, TerminalSize,
@@ -30,6 +30,7 @@ use crate::session::{
 use crate::sidebar::{self, SidebarContent, SidebarTab};
 use crate::tab_bar::{self, MenuItem, TabLabel};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
+use crate::themes::{self, ThemeEntry, ThemeId};
 use crate::workspace::Workspace;
 
 const APP_NAME: &str = "Termita";
@@ -38,6 +39,10 @@ const DEFAULT_TAB_TITLE: &str = "Terminal";
 /// Estado de la aplicación.
 pub struct Termita {
     config: Config,
+    /// Paleta efectiva: la del tema elegido o, sin él, `config.colors`.
+    colors: ColorScheme,
+    /// Temas disponibles (incorporados y de la carpeta del usuario).
+    themes: Vec<ThemeEntry>,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
     /// Historial de comandos; `None` con el plugin desactivado.
@@ -81,6 +86,8 @@ struct WindowState {
     app_menu: bool,
     /// ¿Está abierto el panel derecho de plugins?
     plugin_panel: bool,
+    /// Pestaña elegida del panel derecho.
+    plugin_panel_tab: PanelTab,
 }
 
 impl WindowState {
@@ -97,6 +104,7 @@ impl WindowState {
             menu: None,
             app_menu: false,
             plugin_panel: false,
+            plugin_panel_tab: PanelTab::Plugins,
         }
     }
 
@@ -165,6 +173,12 @@ pub enum Message {
     TogglePluginPanel(window::Id),
     /// Activa o desactiva un plugin.
     SetPluginEnabled(Plugin, bool),
+    /// Cambia la pestaña del panel derecho (plugins, temas).
+    PluginPanelTabSelected(window::Id, PanelTab),
+    /// Volver a leer los temas de su carpeta.
+    RefreshThemes,
+    /// Aplica un tema a todas las ventanas.
+    ApplyTheme(ThemeId),
 }
 
 impl Termita {
@@ -179,8 +193,12 @@ impl Termita {
 
         let plugins = PluginStates::load();
         let history = plugins.is_enabled(Plugin::History).then(History::load);
+        let themes = themes::load_all(&config.colors, themes::themes_dir().as_deref());
+        let colors = config.colors.clone();
         let mut app = Self {
             config,
+            colors,
+            themes,
             plugins,
             history,
             metrics,
@@ -189,6 +207,15 @@ impl Termita {
             windows: HashMap::new(),
             drag: None,
         };
+        if app.plugins.is_enabled(Plugin::Themes) {
+            let saved = app.plugins.theme();
+            if !app.apply_saved_theme() {
+                tracing::warn!(
+                    "el tema guardado «{}» no existe o tiene errores; se usa el predeterminado",
+                    saved.key()
+                );
+            }
+        }
 
         let size = app.default_window_size();
         let task = match app.spawn_session(std::env::current_dir().ok(), None, size) {
@@ -440,6 +467,24 @@ impl Termita {
                 }
             }
             Message::SetPluginEnabled(plugin, enabled) => self.set_plugin_enabled(plugin, enabled),
+            Message::PluginPanelTabSelected(window, tab) => {
+                if tab == PanelTab::Themes {
+                    self.refresh_themes();
+                }
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.plugin_panel_tab = tab;
+                }
+            }
+            Message::RefreshThemes => self.refresh_themes(),
+            Message::ApplyTheme(id) => {
+                if let Some(theme) = themes::find(&self.themes, &id) {
+                    self.colors = theme.colors.clone();
+                    self.plugins.set_theme(&id);
+                    if let Err(err) = self.plugins.save() {
+                        tracing::warn!("no se pudo guardar el tema elegido: {err:#}");
+                    }
+                }
+            }
             Message::EnterDirectory(window, path) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
@@ -455,7 +500,7 @@ impl Termita {
     }
 
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let background = terminal_view::color(self.config.colors.background);
+        let background = terminal_view::color(self.colors.background);
 
         let Some(tabs) = self.workspace.window(window) else {
             return container(column![]).into();
@@ -486,14 +531,14 @@ impl Termita {
             tabs.active_index(),
             has_sidebar.then_some(sidebar_open),
             app_menu_open,
-            &self.config.colors,
+            &self.colors,
         );
 
         let terminal: Element<'_, Message> =
             match tabs.active().and_then(|id| self.sessions.get(&id)) {
                 Some(tab) => canvas(TerminalView {
                     session: &tab.session,
-                    scheme: &self.config.colors,
+                    scheme: &self.colors,
                     metrics: self.metrics,
                     on_resize: Message::Resized,
                     on_select: Message::Select,
@@ -526,15 +571,27 @@ impl Termita {
                 window,
                 content,
                 self.config.sidebar.width,
-                &self.config.colors,
+                &self.colors,
             ));
         }
         body = body.push(terminal);
-        if plugin_panel_open {
+        if plugin_panel_open && let Some(state) = state {
+            let themes_enabled = self.plugins.is_enabled(Plugin::Themes);
+            let tab = match state.plugin_panel_tab {
+                PanelTab::Themes if !themes_enabled => PanelTab::Plugins,
+                tab => tab,
+            };
+            let active_theme = self.plugins.theme();
             body = body.push(plugin_panel::view(
                 window,
-                &self.plugins,
-                &self.config.colors,
+                PanelContent {
+                    tab,
+                    themes_enabled,
+                    states: &self.plugins,
+                    themes: &self.themes,
+                    active_theme,
+                },
+                &self.colors,
             ));
         }
 
@@ -544,15 +601,12 @@ impl Termita {
                 // Bajo la flecha, alineado con el borde derecho de la barra.
                 let x = (state.size.width - tab_bar::MENU_WIDTH - tab_bar::BAR_PADDING).max(0.0);
                 Some((
-                    tab_bar::app_menu(window, &self.config.colors),
+                    tab_bar::app_menu(window, &self.colors),
                     Point::new(x, tab_bar::HEIGHT),
                 ))
             }
             Some(state) => state.menu.as_ref().map(|(path, position)| {
-                (
-                    sidebar::context_menu(window, path, &self.config.colors),
-                    *position,
-                )
+                (sidebar::context_menu(window, path, &self.colors), *position)
             }),
             None => None,
         };
@@ -810,6 +864,15 @@ impl Termita {
             Plugin::History if enabled => self.history = Some(History::load()),
             // El archivo se conserva; solo se deja de registrar.
             Plugin::History => self.history = None,
+            Plugin::Themes if enabled => {
+                self.apply_saved_theme();
+            }
+            Plugin::Themes => {
+                self.colors = self.config.colors.clone();
+                for state in self.windows.values_mut() {
+                    state.plugin_panel_tab = PanelTab::Plugins;
+                }
+            }
         }
         // Sin pestañas que mostrar, el panel se cierra.
         if self.sidebar_tabs().is_empty() {
@@ -819,6 +882,30 @@ impl Termita {
         }
         if let Err(err) = self.plugins.save() {
             tracing::warn!("no se pudo guardar el estado de los plugins: {err:#}");
+        }
+    }
+
+    /// Aplica el tema guardado si existe y es válido. Devuelve si se aplicó.
+    fn apply_saved_theme(&mut self) -> bool {
+        match themes::find(&self.themes, &self.plugins.theme()) {
+            Some(theme) => {
+                self.colors = theme.colors.clone();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Vuelve a leer la carpeta de temas y reaplica el activo, para que se
+    /// vean los cambios de su archivo. Si ahora está roto, se mantiene la
+    /// paleta actual.
+    fn refresh_themes(&mut self) {
+        self.themes = themes::load_all(&self.config.colors, themes::themes_dir().as_deref());
+        if self.plugins.is_enabled(Plugin::Themes) && !self.apply_saved_theme() {
+            tracing::warn!(
+                "el tema «{}» ya no existe o tiene errores; se mantiene la paleta actual",
+                self.plugins.theme().key()
+            );
         }
     }
 

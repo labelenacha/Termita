@@ -6,6 +6,8 @@
 //! aparte de `config.toml` porque lo escribe la propia aplicación:
 //!
 //! ```toml
+//! theme = "builtin:nord"
+//!
 //! [enabled]
 //! folders = false
 //! ```
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::themes::ThemeId;
+
 /// Plugins incorporados.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plugin {
@@ -25,16 +29,19 @@ pub enum Plugin {
     Folders,
     /// Historial de comandos, otra pestaña del panel lateral izquierdo.
     History,
+    /// Temas de colores, pestaña «Temas» del panel derecho.
+    Themes,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 2] = [Plugin::Folders, Plugin::History];
+    pub const ALL: [Plugin; 3] = [Plugin::Folders, Plugin::History, Plugin::Themes];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
     pub fn id(self) -> &'static str {
         match self {
             Plugin::Folders => "folders",
             Plugin::History => "history",
+            Plugin::Themes => "themes",
         }
     }
 
@@ -42,6 +49,7 @@ impl Plugin {
         match self {
             Plugin::Folders => "Carpetas",
             Plugin::History => "Historial de comandos",
+            Plugin::Themes => "Temas",
         }
     }
 
@@ -53,13 +61,16 @@ impl Plugin {
             Plugin::History => {
                 "Comandos ejecutados con su fecha, hora y resultado, en el panel lateral izquierdo."
             }
+            Plugin::Themes => {
+                "Paletas de colores incorporadas y de ~/.config/termita/themes/, en el panel derecho."
+            }
         }
     }
 
     /// ¿Está activo si el usuario no ha dicho nada?
     pub fn enabled_by_default(self) -> bool {
         match self {
-            Plugin::Folders | Plugin::History => true,
+            Plugin::Folders | Plugin::History | Plugin::Themes => true,
         }
     }
 }
@@ -68,6 +79,10 @@ impl Plugin {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginStates {
+    /// Tema elegido, como clave de [`ThemeId`]. Va antes de `enabled` para que
+    /// el valor suelto se escriba antes de la tabla `[enabled]`. Se guarda el
+    /// texto tal cual para no perder una elección que hoy no se reconoce.
+    theme: Option<String>,
     /// Solo los plugins cuyo estado eligió el usuario. Se guardan también los
     /// identificadores desconocidos, para no perderlos al reescribir el archivo.
     enabled: BTreeMap<String, bool>,
@@ -83,6 +98,18 @@ impl PluginStates {
 
     pub fn set_enabled(&mut self, plugin: Plugin, enabled: bool) {
         self.enabled.insert(plugin.id().to_owned(), enabled);
+    }
+
+    /// Tema elegido; el predeterminado si no hay o no se reconoce.
+    pub fn theme(&self) -> ThemeId {
+        self.theme
+            .as_deref()
+            .and_then(ThemeId::from_key)
+            .unwrap_or(ThemeId::DEFAULT)
+    }
+
+    pub fn set_theme(&mut self, id: &ThemeId) {
+        self.theme = Some(id.key());
     }
 
     /// Ruta del archivo de estado (`~/.config/termita/plugins.toml` en Linux).
@@ -192,6 +219,31 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(PluginStates::from_toml(&text).unwrap(), states);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn temas_activo_por_defecto() {
+        assert!(PluginStates::default().is_enabled(Plugin::Themes));
+    }
+
+    #[test]
+    fn tema_por_defecto_y_guardado() {
+        let mut states = PluginStates::default();
+        assert_eq!(states.theme(), ThemeId::DEFAULT);
+        states.set_theme(&ThemeId::File("mio.toml".into()));
+        states.set_enabled(Plugin::Folders, false);
+        let text = states.to_toml().unwrap();
+        assert!(text.contains("theme = \"file:mio.toml\""));
+        let back = PluginStates::from_toml(&text).unwrap();
+        assert_eq!(back.theme(), ThemeId::File("mio.toml".into()));
+        assert!(!back.is_enabled(Plugin::Folders));
+    }
+
+    #[test]
+    fn clave_de_tema_desconocida_da_el_predeterminado() {
+        let states = PluginStates::from_toml("theme = \"builtin:ya-no-existe\"\n").unwrap();
+        assert_eq!(states.theme(), ThemeId::DEFAULT);
+        assert!(states.to_toml().unwrap().contains("builtin:ya-no-existe"));
     }
 
     #[test]

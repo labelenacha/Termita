@@ -410,7 +410,7 @@ pub fn context_menu<'a>(
         .into()
 }
 
-fn row_style(status: button::Status, selected: bool, palette: Palette) -> button::Style {
+pub fn row_style(status: button::Status, selected: bool, palette: Palette) -> button::Style {
     let background = if selected {
         Some(palette.selected)
     } else {

@@ -51,8 +51,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
   - [x] Plugin «Carpetas» (instalado y activo por defecto): pestaña «Carpetas» del panel lateral izquierdo.
   - [x] Plugin «Historial de comandos» (activo por defecto): pestaña «Historial» del panel lateral con cada comando, su fecha y hora y si terminó bien (✓) o con error (✗ y su código). Se guarda en `~/.local/share/termita/history.tsv`.
   - [x] El panel lateral tiene una pestaña por plugin activo; sin ninguno, desaparece su botón.
+  - [x] Plugin «Temas» (activo por defecto): pestaña «Temas» del panel derecho con los temas incorporados y los de `~/.config/termita/themes/`; un clic aplica el tema a todas las ventanas y se recuerda entre arranques.
 - [ ] Plugins iniciales básicos:
-  - [ ] Temas (colores, fuentes).
+  - [ ] Temas (colores, fuentes). *Colores hechos; faltan las fuentes.*
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
 
 ### Hito 6 — Paneles divididos
@@ -158,6 +159,22 @@ selection_background = "#3e4a5e"
 normal = ["#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"]
 bright = ["#5c6370", "#ef7f88", "#b5e08f", "#f0d197", "#82c4ff", "#db97ef", "#74d0dc", "#ffffff"]
 ```
+
+### Temas
+
+Con el plugin «Temas» activo, la pestaña «Temas» del panel derecho (menú de Termita → Plugins) lista los temas disponibles: los incorporados (Predeterminado, Nord, Gruvbox oscuro, Solarized claro) y cada archivo `*.toml` de `~/.config/termita/themes/`. «Predeterminado» son los `[colors]` de `config.toml`. Un tema sustituye la paleta entera; el elegido se guarda en `plugins.toml`.
+
+Un archivo de tema tiene los mismos campos que `[colors]`; los que falten toman su valor por defecto:
+
+```toml
+name = "Mi tema"          # opcional; si falta, el nombre del archivo
+[colors]
+background = "#1d1f21"
+foreground = "#c5c8c6"
+normal = ["#282a2e", "#a54242", "#8c9440", "#de935f", "#5f819d", "#85678f", "#5e8d87", "#707880"]
+```
+
+La carpeta se vuelve a leer al abrir la pestaña y con `⟳`, que también reaplica el tema activo (útil al editar su archivo). Los archivos con errores aparecen atenuados con el motivo y no se pueden aplicar.
 
 ## Tests
 

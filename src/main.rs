@@ -12,6 +12,7 @@ mod session;
 mod sidebar;
 mod tab_bar;
 mod terminal_view;
+mod themes;
 mod workspace;
 
 use app::Termita;
