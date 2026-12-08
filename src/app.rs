@@ -143,6 +143,8 @@ pub enum Message {
     Paste(SessionId, Option<String>),
     /// Selección de texto con el ratón en una sesión.
     Select(SessionId, SelectionEvent),
+    /// Bytes para el PTY de una sesión (reportes de ratón).
+    Input(SessionId, Vec<u8>),
     NewTab(window::Id),
     NewWindow(window::Id),
     CloseTab(SessionId),
@@ -336,6 +338,11 @@ impl Termita {
                         Some(text) => return iced::clipboard::write_primary(text),
                         None => tab.session.clear_selection(),
                     },
+                }
+            }
+            Message::Input(id, bytes) => {
+                if let Some(tab) = self.sessions.get(&id) {
+                    tab.session.write(bytes);
                 }
             }
             Message::NewTab(window) => self.new_tab(window),
@@ -556,6 +563,7 @@ impl Termita {
                     metrics: self.metrics,
                     on_resize: Message::Resized,
                     on_select: Message::Select,
+                    on_input: Message::Input,
                 })
                 .width(Fill)
                 .height(Fill)
@@ -1111,6 +1119,7 @@ impl Termita {
         window::Settings {
             size,
             exit_on_close_request: true,
+            icon: window_icon(),
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "termita".to_owned(),
                 ..window::settings::PlatformSpecific::default()
@@ -1118,6 +1127,18 @@ impl Termita {
             ..window::Settings::default()
         }
     }
+}
+
+/// Lado del icono incrustado en `assets/termita-64.rgba` (RGBA sin cabecera).
+const ICON_SIZE: u32 = 64;
+
+/// Icono de la ventana. En Wayland el compositor lo toma de la entrada
+/// `termita.desktop` (por el `application_id`); este sirve para X11/XWayland.
+fn window_icon() -> Option<window::Icon> {
+    let rgba = include_bytes!("../assets/termita-64.rgba").to_vec();
+    window::icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE)
+        .inspect_err(|error| tracing::warn!("icono de la ventana no válido: {error}"))
+        .ok()
 }
 
 /// Datos de la suscripción a los eventos de una sesión. Solo el `id` cuenta
@@ -1144,4 +1165,14 @@ fn session_stream(data: &SessionEvents) -> impl futures::Stream<Item = Message> 
     futures::stream::iter(receiver)
         .flatten()
         .map(move |event| Message::Session(id, event))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_icono_incrustado_tiene_el_tamano_esperado() {
+        assert!(window_icon().is_some());
+    }
 }

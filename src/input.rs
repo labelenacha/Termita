@@ -155,6 +155,105 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// Botón de un reporte de ratón (protocolo xterm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+/// Qué ocurrió con el ratón.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+/// Codificación de los reportes que pidió el programa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MouseEncoding {
+    /// Modo SGR (1006): `ESC [ < b ; x ; y M/m`.
+    pub sgr: bool,
+    /// Modo UTF-8 (1005): coordenadas legadas codificadas en UTF-8.
+    pub utf8: bool,
+}
+
+/// Reporte de ratón para el PTY (programas como `btop`, `htop` o `vim`).
+///
+/// `button` es `None` en un movimiento sin botón pulsado (modo 1003).
+/// `column` y `row` empiezan en 0. Devuelve `None` si la posición no cabe en
+/// la codificación legada.
+pub fn mouse_report(
+    button: Option<MouseButton>,
+    action: MouseAction,
+    column: usize,
+    row: usize,
+    modifiers: Modifiers,
+    encoding: MouseEncoding,
+) -> Option<Vec<u8>> {
+    let mut code: u32 = match button {
+        Some(MouseButton::Left) => 0,
+        Some(MouseButton::Middle) => 1,
+        Some(MouseButton::Right) => 2,
+        Some(MouseButton::WheelUp) => 64,
+        Some(MouseButton::WheelDown) => 65,
+        None => 3,
+    };
+    // La codificación legada no dice qué botón se soltó.
+    if action == MouseAction::Release && !encoding.sgr {
+        code = 3;
+    }
+    if action == MouseAction::Motion {
+        code += 32;
+    }
+    if modifiers.shift() {
+        code += 4;
+    }
+    if modifiers.alt() {
+        code += 8;
+    }
+    if modifiers.control() {
+        code += 16;
+    }
+
+    if encoding.sgr {
+        let end = if action == MouseAction::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return Some(format!("\x1b[<{code};{};{}{end}", column + 1, row + 1).into_bytes());
+    }
+
+    let mut bytes = b"\x1b[M".to_vec();
+    bytes.push(u8::try_from(32 + code).ok()?);
+    for position in [column, row] {
+        let value = u32::try_from(position).ok()?.checked_add(33)?;
+        if encoding.utf8 {
+            // xterm limita las coordenadas UTF-8 a 2015 (+ 32).
+            if value > 2047 {
+                return None;
+            }
+            let c = char::from_u32(value)?;
+            bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            bytes.push(u8::try_from(value).ok()?);
+        }
+    }
+    Some(bytes)
+}
+
+/// Rueda en la pantalla alternativa sin reporte de ratón (modo 1007, activo
+/// por defecto): se envían flechas, para que `less` o `man` se desplacen.
+pub fn alternate_scroll(up: bool, lines: usize, app_cursor: bool) -> Vec<u8> {
+    let arrow = cursor_key(if up { b'A' } else { b'B' }, None, app_cursor);
+    arrow.repeat(lines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +342,97 @@ mod tests {
         assert_eq!(paste_bytes("ls\nls", false), b"ls\rls");
         assert_eq!(paste_bytes("ls\n", true), b"\x1b[200~ls\n\x1b[201~");
         assert_eq!(paste_bytes("a\x1b[201~b", true), b"\x1b[200~ab\x1b[201~");
+    }
+
+    const SGR: MouseEncoding = MouseEncoding {
+        sgr: true,
+        utf8: false,
+    };
+    const LEGACY: MouseEncoding = MouseEncoding {
+        sgr: false,
+        utf8: false,
+    };
+
+    fn report(
+        button: Option<MouseButton>,
+        action: MouseAction,
+        column: usize,
+        row: usize,
+        modifiers: Modifiers,
+        encoding: MouseEncoding,
+    ) -> Option<Vec<u8>> {
+        mouse_report(button, action, column, row, modifiers, encoding)
+    }
+
+    #[test]
+    fn raton_sgr() {
+        let left = Some(MouseButton::Left);
+        let none = Modifiers::empty();
+        assert_eq!(
+            report(left, MouseAction::Press, 0, 0, none, SGR).unwrap(),
+            b"\x1b[<0;1;1M"
+        );
+        assert_eq!(
+            report(left, MouseAction::Release, 9, 4, none, SGR).unwrap(),
+            b"\x1b[<0;10;5m"
+        );
+        assert_eq!(
+            report(left, MouseAction::Motion, 2, 3, none, SGR).unwrap(),
+            b"\x1b[<32;3;4M"
+        );
+        assert_eq!(
+            report(None, MouseAction::Motion, 2, 3, none, SGR).unwrap(),
+            b"\x1b[<35;3;4M"
+        );
+        assert_eq!(
+            report(
+                Some(MouseButton::WheelDown),
+                MouseAction::Press,
+                0,
+                0,
+                Modifiers::CTRL,
+                SGR
+            )
+            .unwrap(),
+            b"\x1b[<81;1;1M"
+        );
+        // Columnas grandes: SGR no tiene límite.
+        assert_eq!(
+            report(left, MouseAction::Press, 299, 0, none, SGR).unwrap(),
+            b"\x1b[<0;300;1M"
+        );
+    }
+
+    #[test]
+    fn raton_legado() {
+        let right = Some(MouseButton::Right);
+        let none = Modifiers::empty();
+        assert_eq!(
+            report(right, MouseAction::Press, 0, 0, none, LEGACY).unwrap(),
+            b"\x1b[M\x22\x21\x21"
+        );
+        // Al soltar se envía el botón 3 (sin indicar cuál).
+        assert_eq!(
+            report(right, MouseAction::Release, 1, 2, none, LEGACY).unwrap(),
+            b"\x1b[M\x23\x22\x23"
+        );
+        // Fuera del rango de un byte no se puede codificar.
+        assert_eq!(
+            report(right, MouseAction::Press, 300, 0, none, LEGACY),
+            None
+        );
+        let utf8 = MouseEncoding {
+            sgr: false,
+            utf8: true,
+        };
+        let bytes = report(right, MouseAction::Press, 300, 0, none, utf8).unwrap();
+        assert_eq!(&bytes[..4], b"\x1b[M\x22");
+        assert_eq!(std::str::from_utf8(&bytes[4..]).unwrap(), "\u{14d}!");
+    }
+
+    #[test]
+    fn rueda_en_pantalla_alternativa() {
+        assert_eq!(alternate_scroll(true, 2, false), b"\x1b[A\x1b[A");
+        assert_eq!(alternate_scroll(false, 1, true), b"\x1bOB");
     }
 }

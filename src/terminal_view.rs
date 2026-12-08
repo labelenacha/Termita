@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Side;
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
 use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::alignment;
 use iced::font::{Style, Weight};
+use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Program};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
@@ -17,6 +19,7 @@ use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector}
 
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
+use crate::input::{self, MouseAction, MouseButton, MouseEncoding};
 use crate::session::{SelectionKind, Session, SessionId, ViewportCell};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
@@ -66,6 +69,10 @@ pub struct TerminalView<'a, Message> {
     pub on_resize: fn(SessionId, Size) -> Message,
     /// Mensaje a publicar con cada paso de una selección con el ratón.
     pub on_select: fn(SessionId, SelectionEvent) -> Message,
+    /// Mensaje con bytes para el PTY: reportes de ratón cuando el programa
+    /// los pide (`btop`, `htop`, `vim`…) y flechas de la rueda en la
+    /// pantalla alternativa.
+    pub on_input: fn(SessionId, Vec<u8>) -> Message,
 }
 
 /// Pasos de una selección de texto con el ratón.
@@ -93,6 +100,15 @@ pub struct ViewState {
     drag_cell: Option<ViewportCell>,
     /// Último clic: momento, celda y número de clics seguidos.
     last_click: Option<(Instant, (usize, usize), u8)>,
+    /// Modificadores pulsados (Shift salta el reporte de ratón para poder
+    /// seleccionar texto, como en xterm).
+    modifiers: Modifiers,
+    /// Botón cuya pulsación se reportó al programa y aún no se ha soltado.
+    reported: Option<MouseButton>,
+    /// Última celda reportada, para no repetir movimientos en la misma celda.
+    report_cell: Option<(usize, usize)>,
+    /// Desplazamiento de rueda en píxeles aún sin completar una línea.
+    wheel_lines: f32,
 }
 
 impl ViewState {
@@ -130,6 +146,147 @@ pub fn cell_at(position: Vector, metrics: CellMetrics) -> ViewportCell {
     }
 }
 
+impl<Message> TerminalView<'_, Message> {
+    /// El programa pidió reportes de ratón.
+    fn mouse_mode(&self) -> bool {
+        self.session
+            .term()
+            .lock()
+            .mode()
+            .intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Envía al programa los eventos de ratón que pidió. Devuelve `None` si
+    /// el evento no le corresponde (la vista lo usa para seleccionar o
+    /// desplazar el historial).
+    fn report_mouse(
+        &self,
+        state: &mut ViewState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let Event::Mouse(mouse_event) = event else {
+            return None;
+        };
+        let (mode, columns, lines) = {
+            let term = self.session.term().lock();
+            (*term.mode(), term.columns(), term.screen_lines())
+        };
+        let shift = state.modifiers.shift();
+        let reporting = mode.intersects(TermMode::MOUSE_MODE) && !shift;
+        let encoding = MouseEncoding {
+            sgr: mode.contains(TermMode::SGR_MOUSE),
+            utf8: mode.contains(TermMode::UTF8_MOUSE),
+        };
+        let id = self.session.id();
+        let send = |bytes: Vec<u8>| Action::publish((self.on_input)(id, bytes)).and_capture();
+        // Celda del grid (limitada a la pantalla) bajo una posición relativa.
+        let grid_cell = |position: Vector| {
+            let cell = cell_at(position, self.metrics);
+            (
+                cell.column.min(columns.saturating_sub(1)),
+                cell.row.min(lines.saturating_sub(1)),
+            )
+        };
+        let report = |button, action, (column, row): (usize, usize)| {
+            input::mouse_report(button, action, column, row, state.modifiers, encoding)
+        };
+
+        match mouse_event {
+            mouse::Event::ButtonPressed(button) if reporting => {
+                let button = reported_button(*button)?;
+                let position = cursor.position_in(bounds)?;
+                let cell = grid_cell(Vector::new(position.x, position.y));
+                let bytes = report(Some(button), MouseAction::Press, cell);
+                state.reported = Some(button);
+                state.report_cell = Some(cell);
+                Some(bytes.map_or_else(|| Action::capture(), send))
+            }
+            mouse::Event::ButtonReleased(button)
+                if state.reported.is_some() && state.reported == reported_button(*button) =>
+            {
+                state.reported = None;
+                let cell = cursor
+                    .position()
+                    .map(|p| grid_cell(p - bounds.position()))
+                    .or(state.report_cell)?;
+                state.report_cell = Some(cell);
+                // Si el programa desactivó el ratón mientras tanto, no se
+                // reporta, pero el evento sigue sin ser de la vista.
+                let bytes = mode
+                    .intersects(TermMode::MOUSE_MODE)
+                    .then(|| report(reported_button(*button), MouseAction::Release, cell))
+                    .flatten();
+                Some(bytes.map_or_else(|| Action::capture(), send))
+            }
+            mouse::Event::CursorMoved { .. }
+                if reporting
+                    && (mode.contains(TermMode::MOUSE_MOTION)
+                        || (mode.contains(TermMode::MOUSE_DRAG) && state.reported.is_some())) =>
+            {
+                // Con un botón pulsado el arrastre puede salir del área.
+                let position = if state.reported.is_some() {
+                    cursor.position()? - bounds.position()
+                } else {
+                    let p = cursor.position_in(bounds)?;
+                    Vector::new(p.x, p.y)
+                };
+                let cell = grid_cell(position);
+                if state.report_cell == Some(cell) {
+                    return None;
+                }
+                state.report_cell = Some(cell);
+                report(state.reported, MouseAction::Motion, cell).map(send)
+            }
+            mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
+                let alternate =
+                    !shift && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL);
+                if !reporting && !alternate {
+                    // Desplazamiento del historial: lo hace la app.
+                    return None;
+                }
+                state.wheel_lines += match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * 3.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / self.metrics.height,
+                };
+                let steps = state.wheel_lines.trunc();
+                state.wheel_lines -= steps;
+                if steps == 0.0 {
+                    return Some(Action::capture());
+                }
+                let up = steps > 0.0;
+                let count = steps.abs() as usize;
+                let bytes = if reporting {
+                    let position = cursor.position_in(bounds)?;
+                    let cell = grid_cell(Vector::new(position.x, position.y));
+                    let button = if up {
+                        MouseButton::WheelUp
+                    } else {
+                        MouseButton::WheelDown
+                    };
+                    let one = report(Some(button), MouseAction::Press, cell)?;
+                    one.repeat(count)
+                } else {
+                    input::alternate_scroll(up, count, mode.contains(TermMode::APP_CURSOR))
+                };
+                Some(send(bytes))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Botones que se reportan al programa.
+fn reported_button(button: mouse::Button) -> Option<MouseButton> {
+    match button {
+        mouse::Button::Left => Some(MouseButton::Left),
+        mouse::Button::Middle => Some(MouseButton::Middle),
+        mouse::Button::Right => Some(MouseButton::Right),
+        _ => None,
+    }
+}
+
 impl<Message> Program<Message> for TerminalView<'_, Message> {
     type State = ViewState;
 
@@ -151,6 +308,15 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
             state.last = Some(current);
             state.selecting = false;
             return Some(Action::publish((self.on_resize)(current.0, current.1)));
+        }
+
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+            state.modifiers = *modifiers;
+            return None;
+        }
+
+        if let Some(action) = self.report_mouse(state, event, bounds, cursor) {
+            return Some(action);
         }
 
         let select = |event| Action::publish((self.on_select)(id, event)).and_capture();
@@ -192,7 +358,7 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if cursor.is_over(bounds) {
+        if cursor.is_over(bounds) && !self.mouse_mode() {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()

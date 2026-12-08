@@ -85,6 +85,18 @@ cargo build
 cargo run
 ```
 
+## Instalar
+
+`make install` compila en release e instala en `~/.local` (sin `sudo`) el binario, la entrada de escritorio `termita.desktop` y el icono en todos los tamaños de `hicolor`, para que Termita aparezca en el lanzador de aplicaciones:
+
+```sh
+make install                          # ~/.local/bin, ~/.local/share/...
+sudo make install PREFIX=/usr/local   # para todo el sistema
+make uninstall                        # con el mismo PREFIX
+```
+
+`~/.local/bin` debe estar en el `PATH`. En Wayland el compositor asocia la ventana con el icono por su `application_id` (`termita`).
+
 ## Uso
 
 | Atajo | Acción |

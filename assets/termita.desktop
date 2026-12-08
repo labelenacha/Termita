@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Termita
+GenericName=Terminal Emulator
+GenericName[es]=Emulador de terminal
+Comment=Graphical terminal emulator
+Comment[es]=Emulador de terminal gráfico
+Exec=termita
+Icon=termita
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;prompt;
+StartupWMClass=termita
+StartupNotify=true
