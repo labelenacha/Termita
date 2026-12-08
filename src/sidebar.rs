@@ -1,7 +1,10 @@
 //! Panel lateral izquierdo de una ventana.
 //!
-//! Por ahora tiene una sola vista, la de carpetas: el árbol del proyecto en el
-//! que está la pestaña activa. Clic en una carpeta: la selecciona y la expande
+//! Tiene una pestaña por cada plugin de panel activo: «Carpetas» (el árbol
+//! del proyecto en el que está la pestaña activa) e «Historial» (los
+//! comandos ejecutados, el más reciente arriba).
+//!
+//! En la vista de carpetas, clic en una carpeta: la selecciona y la expande
 //! o colapsa. Clic en un archivo: lo selecciona. Clic derecho en una carpeta:
 //! menú contextual (entrar en ella con `cd`). `↑` sube la raíz un nivel.
 
@@ -18,7 +21,10 @@ use crate::config::{ColorScheme, Rgb};
 use std::path::Path as FsPath;
 
 use crate::file_tree::{FileTree, Row};
+use crate::history::{Entry as HistoryEntry, History};
+use crate::plugins::Plugin;
 use crate::terminal_view::color;
+use jiff::tz::TimeZone;
 
 const FONT_SIZE: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 30.0;
@@ -26,6 +32,8 @@ const HEADER_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 14.0;
 /// Ancho reservado para el triángulo de las carpetas.
 const CHEVRON_WIDTH: f32 = 14.0;
+/// Entradas del historial que se dibujan (las más recientes).
+const HISTORY_ROWS: usize = 300;
 /// Ancho del menú contextual.
 pub const MENU_WIDTH: f32 = 210.0;
 /// Alto aproximado del menú contextual (para que no se salga de la ventana).
@@ -58,18 +66,124 @@ impl Palette {
     }
 }
 
+/// Pestañas del panel lateral. Cada una la aporta un plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTab {
+    Folders,
+    History,
+}
+
+impl SidebarTab {
+    pub const ALL: [SidebarTab; 2] = [SidebarTab::Folders, SidebarTab::History];
+
+    /// Plugin que aporta la pestaña.
+    pub fn plugin(self) -> Plugin {
+        match self {
+            SidebarTab::Folders => Plugin::Folders,
+            SidebarTab::History => Plugin::History,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SidebarTab::Folders => "CARPETAS",
+            SidebarTab::History => "HISTORIAL",
+        }
+    }
+}
+
+/// Lo que muestra el panel: sus pestañas disponibles y el contenido de la activa.
+pub struct SidebarContent<'a> {
+    /// Pestañas de los plugins activos, en orden.
+    pub tabs: Vec<SidebarTab>,
+    pub active: SidebarTab,
+    pub tree: Option<&'a FileTree>,
+    pub history: Option<&'a History>,
+}
+
 pub fn view<'a>(
     window: window::Id,
-    tree: Option<&'a FileTree>,
+    content: SidebarContent<'a>,
     width: f32,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
+    let SidebarContent {
+        tabs,
+        active,
+        tree,
+        history,
+    } = content;
 
-    let title = text("CARPETAS")
+    let tab_buttons = tabs
+        .iter()
+        .map(|tab| tab_button(window, *tab, *tab == active, palette));
+    let mut header_row = row![]
+        .extend(tab_buttons)
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .push(Space::new().width(Fill));
+    if active == SidebarTab::Folders {
+        header_row = header_row.extend(folder_actions(window, tree, palette));
+    }
+    let header = container(header_row)
+        .padding(iced::Padding::new(0.0).left(6).right(6))
+        .height(HEADER_HEIGHT)
+        .align_y(Alignment::Center);
+
+    let body = match active {
+        SidebarTab::Folders => folders_body(window, tree, palette),
+        SidebarTab::History => history_body(history, scheme, palette),
+    };
+
+    let panel = container(column![header, body])
+        .width(Length::Fixed(width))
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(palette.background))),
+            ..container::Style::default()
+        });
+    // La posición del puntero sirve para colocar el menú contextual.
+    mouse_area(panel)
+        .on_move(move |position| Message::SidebarCursor(window, position))
+        .into()
+}
+
+/// Pestaña de la cabecera del panel; la activa va resaltada.
+fn tab_button<'a>(
+    window: window::Id,
+    tab: SidebarTab,
+    active: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let label = text(tab.label())
         .size(FONT_SIZE - 2.0)
-        .color(color(palette.dim_text))
-        .width(Fill);
+        .color(color(if active {
+            palette.text
+        } else {
+            palette.dim_text
+        }))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        });
+    button(label)
+        .padding([3, 7])
+        .on_press(Message::SidebarTabSelected(window, tab))
+        .style(move |_theme, status| row_style(status, active, palette))
+        .into()
+}
+
+/// Botones `↑` y `⟳` de la pestaña de carpetas.
+fn folder_actions<'a>(
+    window: window::Id,
+    tree: Option<&FileTree>,
+    palette: Palette,
+) -> [Element<'a, Message>; 2] {
     let can_go_up = tree.is_some_and(FileTree::can_go_up);
     let up_icon = canvas::Canvas::new(UpIcon {
         color: if can_go_up {
@@ -98,63 +212,110 @@ pub fn view<'a>(
     .padding([0, 6])
     .on_press(Message::TreeRefresh(window))
     .style(move |_theme, status| row_style(status, false, palette));
-    let header = container(
-        row![title, up, refresh]
-            .spacing(2)
-            .align_y(Alignment::Center),
-    )
-    .padding(iced::Padding::new(0.0).left(12).right(6))
-    .height(HEADER_HEIGHT)
-    .align_y(Alignment::Center);
+    [up.into(), refresh.into()]
+}
 
-    let body: Element<'a, Message> = match tree {
-        Some(tree) => {
-            let project = tree
-                .root()
-                .file_name()
-                .map_or_else(
-                    || tree.root().to_string_lossy(),
-                    |name| name.to_string_lossy(),
-                )
-                .into_owned();
-            let project = container(
-                text(project)
-                    .size(FONT_SIZE)
-                    .color(color(palette.text))
-                    .font(iced::Font {
-                        weight: iced::font::Weight::Bold,
-                        ..iced::Font::default()
-                    })
-                    .wrapping(Wrapping::None),
-            )
-            .padding([2, 12]);
-
-            let rows = tree
-                .rows()
-                .into_iter()
-                .map(|entry| row_view(window, tree, entry, palette));
-            let list = column![project].extend(rows);
-            scrollable(list).width(Fill).height(Fill).into()
-        }
-        None => container(
-            text("Sin directorio de trabajo")
-                .size(FONT_SIZE)
-                .color(color(palette.dim_text)),
-        )
-        .padding([4, 12])
-        .into(),
+fn folders_body<'a>(
+    window: window::Id,
+    tree: Option<&'a FileTree>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let Some(tree) = tree else {
+        return placeholder("Sin directorio de trabajo", palette);
     };
+    let project = tree
+        .root()
+        .file_name()
+        .map_or_else(
+            || tree.root().to_string_lossy(),
+            |name| name.to_string_lossy(),
+        )
+        .into_owned();
+    let project = container(
+        text(project)
+            .size(FONT_SIZE)
+            .color(color(palette.text))
+            .font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::default()
+            })
+            .wrapping(Wrapping::None),
+    )
+    .padding([2, 12]);
 
-    let panel = container(column![header, body])
-        .width(Length::Fixed(width))
+    let rows = tree
+        .rows()
+        .into_iter()
+        .map(|entry| row_view(window, tree, entry, palette));
+    let list = column![project].extend(rows);
+    scrollable(list).width(Fill).height(Fill).into()
+}
+
+fn history_body<'a>(
+    history: Option<&'a History>,
+    scheme: &ColorScheme,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let Some(history) = history.filter(|history| !history.is_empty()) else {
+        return placeholder("Aún no hay comandos", palette);
+    };
+    let ok = scheme.normal[2];
+    let failed = scheme.normal[1];
+    let tz = history.time_zone();
+    let rows = history
+        .newest_first()
+        .take(HISTORY_ROWS)
+        .map(|entry| history_row(entry, tz, ok, failed, palette));
+    scrollable(column![].extend(rows).padding([0, 4]))
+        .width(Fill)
         .height(Fill)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(palette.background))),
-            ..container::Style::default()
-        });
-    // La posición del puntero sirve para colocar el menú contextual.
-    mouse_area(panel)
-        .on_move(move |position| Message::SidebarCursor(window, position))
+        .into()
+}
+
+/// Una entrada del historial: resultado, comando y, debajo, fecha y hora.
+fn history_row<'a>(
+    entry: &'a HistoryEntry,
+    tz: &TimeZone,
+    ok: Rgb,
+    failed: Rgb,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let (mark, mark_color) = if entry.succeeded() {
+        ("✓", ok)
+    } else {
+        ("✗", failed)
+    };
+    // Los comandos de varias líneas se muestran en una sola.
+    let command = entry.command.replace('\n', " ⏎ ");
+    let mut details = entry.local_time(tz);
+    if !entry.succeeded() {
+        details.push_str(&format!("  ·  código {}", entry.status));
+    }
+    let content = row![
+        text(mark)
+            .size(FONT_SIZE)
+            .shaping(Shaping::Advanced)
+            .color(color(mark_color))
+            .width(CHEVRON_WIDTH + 2.0),
+        column![
+            text(command)
+                .size(FONT_SIZE)
+                .color(color(palette.text))
+                .wrapping(Wrapping::None),
+            text(details)
+                .size(FONT_SIZE - 2.0)
+                .color(color(palette.dim_text))
+                .wrapping(Wrapping::None),
+        ]
+        .width(Fill),
+    ]
+    .align_y(Alignment::Start);
+    container(content).width(Fill).padding([3, 8]).into()
+}
+
+fn placeholder<'a>(message: &'a str, palette: Palette) -> Element<'a, Message> {
+    container(text(message).size(FONT_SIZE).color(color(palette.dim_text)))
+        .padding([4, 12])
         .into()
 }
 

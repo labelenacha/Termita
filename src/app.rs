@@ -20,13 +20,14 @@ use iced::{Element, Event, Fill, Font, Point, Size, Subscription, Task, Theme, w
 
 use crate::config::Config;
 use crate::file_tree::{FileTree, TreeOptions};
+use crate::history::History;
 use crate::input;
 use crate::plugin_panel;
 use crate::plugins::{Plugin, PluginStates};
 use crate::session::{
     FISH_INTEGRATION, Session, SessionEvent, SessionId, SessionOptions, TerminalSize,
 };
-use crate::sidebar;
+use crate::sidebar::{self, SidebarContent, SidebarTab};
 use crate::tab_bar::{self, MenuItem, TabLabel};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
 use crate::workspace::Workspace;
@@ -39,6 +40,8 @@ pub struct Termita {
     config: Config,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
+    /// Historial de comandos; `None` con el plugin desactivado.
+    history: Option<History>,
     metrics: CellMetrics,
     /// Todas las sesiones abiertas, sea cual sea su ventana.
     sessions: HashMap<SessionId, Tab>,
@@ -66,6 +69,8 @@ struct WindowState {
     cursor_left: bool,
     /// ¿Está abierto el panel lateral?
     sidebar_open: bool,
+    /// Pestaña elegida del panel lateral.
+    sidebar_tab: SidebarTab,
     /// Árbol de carpetas del panel. Se crea al abrirlo por primera vez.
     tree: Option<FileTree>,
     /// Última posición del puntero sobre el panel lateral.
@@ -86,6 +91,7 @@ impl WindowState {
             cursor: None,
             cursor_left: false,
             sidebar_open: false,
+            sidebar_tab: SidebarTab::Folders,
             tree: None,
             sidebar_cursor: Point::ORIGIN,
             menu: None,
@@ -136,6 +142,8 @@ pub enum Message {
     WindowClosed(window::Id),
     /// Abre o cierra el panel lateral de una ventana.
     ToggleSidebar(window::Id),
+    /// Cambia la pestaña del panel lateral (carpetas, historial).
+    SidebarTabSelected(window::Id, SidebarTab),
     /// Clic en una entrada del árbol de carpetas.
     TreeClicked(window::Id, PathBuf),
     /// Volver a leer el árbol de carpetas del disco.
@@ -169,9 +177,12 @@ impl Termita {
         };
         let metrics = CellMetrics::measure(font, config.font.size);
 
+        let plugins = PluginStates::load();
+        let history = plugins.is_enabled(Plugin::History).then(History::load);
         let mut app = Self {
             config,
-            plugins: PluginStates::load(),
+            plugins,
+            history,
             metrics,
             sessions: HashMap::new(),
             workspace: Workspace::default(),
@@ -220,8 +231,11 @@ impl Termita {
                 match event {
                     // El redibujado ocurre automáticamente tras cada mensaje.
                     SessionEvent::Wakeup | SessionEvent::Bell => {}
-                    // El historial que los guarda todavía no existe.
-                    SessionEvent::CommandFinished { .. } => {}
+                    SessionEvent::CommandFinished { command, status } => {
+                        if let Some(history) = &mut self.history {
+                            history.record(command, status);
+                        }
+                    }
                     SessionEvent::Title(title) => tab.title = Some(title),
                     SessionEvent::ResetTitle => tab.title = None,
                     SessionEvent::Exited => return self.close_tab(id),
@@ -348,6 +362,12 @@ impl Termita {
                 }
             }
             Message::ToggleSidebar(window) => self.toggle_sidebar(window),
+            Message::SidebarTabSelected(window, tab) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.sidebar_tab = tab;
+                    state.menu = None;
+                }
+            }
             Message::TreeClicked(window, path) => {
                 if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
                     tree.activate(&path);
@@ -455,15 +475,16 @@ impl Termita {
             })
             .collect();
         let state = self.windows.get(&window);
-        let folders = self.plugins.is_enabled(Plugin::Folders);
-        let sidebar_open = folders && state.is_some_and(|state| state.sidebar_open);
+        let sidebar_tabs = self.sidebar_tabs();
+        let has_sidebar = !sidebar_tabs.is_empty();
+        let sidebar_open = has_sidebar && state.is_some_and(|state| state.sidebar_open);
         let plugin_panel_open = state.is_some_and(|state| state.plugin_panel);
         let app_menu_open = state.is_some_and(|state| state.app_menu);
         let bar = tab_bar::view(
             window,
             labels,
             tabs.active_index(),
-            folders.then_some(sidebar_open),
+            has_sidebar.then_some(sidebar_open),
             app_menu_open,
             &self.config.colors,
         );
@@ -493,11 +514,17 @@ impl Termita {
             });
 
         let mut body = row![];
-        if sidebar_open {
-            let tree = state.and_then(|state| state.tree.as_ref());
+        if sidebar_open && let Some(state) = state {
+            let active = self.sidebar_tab(state, &sidebar_tabs);
+            let content = SidebarContent {
+                tabs: sidebar_tabs,
+                active,
+                tree: state.tree.as_ref(),
+                history: self.history.as_ref(),
+            };
             body = body.push(sidebar::view(
                 window,
-                tree,
+                content,
                 self.config.sidebar.width,
                 &self.config.colors,
             ));
@@ -701,22 +728,36 @@ impl Termita {
         Task::none()
     }
 
+    /// Pestañas del panel lateral según los plugins activos.
+    fn sidebar_tabs(&self) -> Vec<SidebarTab> {
+        SidebarTab::ALL
+            .into_iter()
+            .filter(|tab| self.plugins.is_enabled(tab.plugin()))
+            .collect()
+    }
+
+    /// Pestaña que muestra el panel de una ventana: la elegida, o la primera
+    /// disponible si su plugin se desactivó.
+    fn sidebar_tab(&self, state: &WindowState, tabs: &[SidebarTab]) -> SidebarTab {
+        if tabs.contains(&state.sidebar_tab) {
+            state.sidebar_tab
+        } else {
+            tabs.first().copied().unwrap_or(state.sidebar_tab)
+        }
+    }
+
     fn toggle_sidebar(&mut self, window: window::Id) {
-        // Sin el plugin de carpetas no hay panel lateral que abrir.
-        if !self.plugins.is_enabled(Plugin::Folders) {
+        // Sin plugins de panel no hay panel lateral que abrir.
+        if self.sidebar_tabs().is_empty() {
             return;
         }
-        let options = self.tree_options();
-        let cwd = self.active_working_directory(window);
         let Some(state) = self.windows.get_mut(&window) else {
             return;
         };
         state.sidebar_open = !state.sidebar_open;
         state.menu = None;
         state.app_menu = false;
-        if state.sidebar_open && state.tree.is_none() {
-            state.tree = cwd.map(|cwd| FileTree::new(cwd, options));
-        }
+        // El árbol, si hace falta, lo crea `sync_trees` tras este mensaje.
     }
 
     /// Hace que el árbol de cada panel abierto siga al directorio de trabajo
@@ -727,10 +768,13 @@ impl Termita {
             return;
         }
         let options = self.tree_options();
+        let tabs = self.sidebar_tabs();
         let open: Vec<window::Id> = self
             .windows
             .iter()
-            .filter(|(_, state)| state.sidebar_open)
+            .filter(|(_, state)| {
+                state.sidebar_open && self.sidebar_tab(state, &tabs) == SidebarTab::Folders
+            })
             .map(|(id, _)| *id)
             .collect();
         for window in open {
@@ -756,14 +800,22 @@ impl Termita {
         self.plugins.set_enabled(plugin, enabled);
         match plugin {
             Plugin::Folders if !enabled => {
-                // Se cierran los paneles y se suelta la memoria de los árboles.
+                // Se suelta la memoria de los árboles.
                 for state in self.windows.values_mut() {
-                    state.sidebar_open = false;
                     state.tree = None;
                     state.menu = None;
                 }
             }
             Plugin::Folders => {}
+            Plugin::History if enabled => self.history = Some(History::load()),
+            // El archivo se conserva; solo se deja de registrar.
+            Plugin::History => self.history = None,
+        }
+        // Sin pestañas que mostrar, el panel se cierra.
+        if self.sidebar_tabs().is_empty() {
+            for state in self.windows.values_mut() {
+                state.sidebar_open = false;
+            }
         }
         if let Err(err) = self.plugins.save() {
             tracing::warn!("no se pudo guardar el estado de los plugins: {err:#}");

@@ -48,7 +48,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 ### Hito 5 — Plugins
 - [ ] Sistema de plugins para extender la terminal.
   - [x] Panel derecho de plugins (menú de Termita → Plugins) para activarlos y desactivarlos; el estado se guarda en `~/.config/termita/plugins.toml`.
-  - [x] Plugin «Carpetas» (instalado y activo por defecto): al desactivarlo desaparece el panel lateral de carpetas.
+  - [x] Plugin «Carpetas» (instalado y activo por defecto): pestaña «Carpetas» del panel lateral izquierdo.
+  - [x] Plugin «Historial de comandos» (activo por defecto): pestaña «Historial» del panel lateral con cada comando, su fecha y hora y si terminó bien (✓) o con error (✗ y su código). Se guarda en `~/.local/share/termita/history.tsv`.
+  - [x] El panel lateral tiene una pestaña por plugin activo; sin ninguno, desaparece su botón.
 - [ ] Plugins iniciales básicos:
   - [ ] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
@@ -66,9 +68,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [ ] Saltar entre bloques, copiar la salida de un bloque y ver su código de salida y duración.
 
 ### Hito 9 — Historial de comandos
-- [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha).
+- [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha). *Ya se guardan comando, fecha y código de salida (plugin del Hito 5); falta el directorio.*
 - [ ] Buscar en el historial para insertar o volver a ejecutar un comando.
-- [ ] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
+- [x] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
 
 ## Requisitos
 

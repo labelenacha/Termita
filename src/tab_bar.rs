@@ -92,8 +92,8 @@ pub fn view<'a>(
     window: window::Id,
     tabs: Vec<TabLabel>,
     active: usize,
-    // Estado del panel lateral, o `None` si el plugin de carpetas está
-    // desactivado (entonces no se muestra su botón).
+    // Estado del panel lateral, o `None` si no hay ningún plugin de panel
+    // activo (carpetas, historial; entonces no se muestra su botón).
     sidebar_open: Option<bool>,
     menu_open: bool,
     scheme: &ColorScheme,

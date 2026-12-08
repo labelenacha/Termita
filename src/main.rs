@@ -4,6 +4,7 @@ mod app;
 mod colors;
 mod config;
 mod file_tree;
+mod history;
 mod input;
 mod plugin_panel;
 mod plugins;

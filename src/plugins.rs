@@ -23,21 +23,25 @@ use serde::{Deserialize, Serialize};
 pub enum Plugin {
     /// Vista de carpetas del panel lateral izquierdo.
     Folders,
+    /// Historial de comandos, otra pestaña del panel lateral izquierdo.
+    History,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 1] = [Plugin::Folders];
+    pub const ALL: [Plugin; 2] = [Plugin::Folders, Plugin::History];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
     pub fn id(self) -> &'static str {
         match self {
             Plugin::Folders => "folders",
+            Plugin::History => "history",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Plugin::Folders => "Carpetas",
+            Plugin::History => "Historial de comandos",
         }
     }
 
@@ -46,13 +50,16 @@ impl Plugin {
             Plugin::Folders => {
                 "Árbol de carpetas del directorio de trabajo en el panel lateral izquierdo."
             }
+            Plugin::History => {
+                "Comandos ejecutados con su fecha, hora y resultado, en el panel lateral izquierdo."
+            }
         }
     }
 
     /// ¿Está activo si el usuario no ha dicho nada?
     pub fn enabled_by_default(self) -> bool {
         match self {
-            Plugin::Folders => true,
+            Plugin::Folders | Plugin::History => true,
         }
     }
 }
@@ -136,6 +143,14 @@ mod tests {
         let states = PluginStates::default();
         assert!(states.is_enabled(Plugin::Folders));
         assert_eq!(PluginStates::from_toml("").unwrap(), states);
+    }
+
+    #[test]
+    fn historial_activo_por_defecto() {
+        assert!(PluginStates::default().is_enabled(Plugin::History));
+        let states = PluginStates::from_toml("[enabled]\nhistory = false\n").unwrap();
+        assert!(!states.is_enabled(Plugin::History));
+        assert!(states.is_enabled(Plugin::Folders));
     }
 
     #[test]
