@@ -16,7 +16,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{self, Term};
+use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty;
 use anyhow::{Context, Result};
 use futures::channel::mpsc;
@@ -236,6 +236,23 @@ impl Session {
         }
         self.clear_selection();
         self.write(cd_command(dir));
+        true
+    }
+
+    /// Escribe `command` en la línea de la shell, sin ejecutarlo, para que el
+    /// usuario lo revise y pulse Enter. Sustituye lo que hubiera escrito. Se
+    /// envía como pegado (con bracketed paste si la shell lo pidió), así los
+    /// comandos de varias líneas no se ejecutan a medias. No hace nada (y
+    /// devuelve `false`) si la shell no está en primer plano.
+    pub fn insert_command(&self, command: &str) -> bool {
+        if !self.shell_in_foreground() {
+            return false;
+        }
+        self.clear_selection();
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let mut bytes = b"\x05\x15".to_vec();
+        bytes.extend(crate::input::paste_bytes(command, bracketed));
+        self.write(bytes);
         true
     }
 

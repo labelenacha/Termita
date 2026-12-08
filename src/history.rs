@@ -89,6 +89,17 @@ impl History {
             .map(|dirs| dirs.data_dir().join("history.tsv"))
     }
 
+    /// Carpeta donde se exporta: la de documentos del usuario o, sin ella,
+    /// su carpeta personal.
+    pub fn export_dir() -> Option<PathBuf> {
+        let dirs = directories::UserDirs::new()?;
+        Some(
+            dirs.document_dir()
+                .unwrap_or_else(|| dirs.home_dir())
+                .to_path_buf(),
+        )
+    }
+
     /// Carga el historial guardado. Si no se puede leer, empieza vacío
     /// (avisando en el log).
     pub fn load() -> Self {
@@ -138,6 +149,43 @@ impl History {
         }
         self.entries.push(entry);
         trim(&mut self.entries);
+    }
+
+    /// Guarda una copia legible del historial en `dir`, en un archivo nuevo
+    /// con la fecha en el nombre (`termita-historial-2026-12-08_072134.fish`).
+    /// Devuelve la ruta del archivo creado.
+    pub fn export_to(&self, dir: &Path) -> Result<PathBuf> {
+        let now = Timestamp::now().to_zoned_datetime(self.time_zone.clone());
+        let name = format!("termita-historial-{}.fish", now.strftime("%Y-%m-%d_%H%M%S"));
+        let path = dir.join(name);
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("no se pudo crear {}", dir.display()))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("no se pudo crear {}", path.display()))?;
+        file.write_all(self.export_text().as_bytes())
+            .with_context(|| format!("no se pudo escribir {}", path.display()))?;
+        Ok(path)
+    }
+
+    /// Texto de la exportación: un script de `fish` con los comandos, del más
+    /// antiguo al más reciente, cada uno tras un comentario con su fecha y,
+    /// si falló, su código de salida.
+    fn export_text(&self) -> String {
+        let mut out = String::from("# Historial de comandos de Termita\n\n");
+        for entry in &self.entries {
+            out.push_str("# ");
+            out.push_str(&entry.local_time(&self.time_zone));
+            if !entry.succeeded() {
+                out.push_str(&format!("  ·  código {}", entry.status));
+            }
+            out.push('\n');
+            out.push_str(&entry.command);
+            out.push('\n');
+        }
+        out
     }
 }
 
@@ -258,6 +306,26 @@ mod tests {
         let entries = parse(&text);
         assert_eq!(entries.len(), MAX_ENTRIES);
         assert_eq!(entries[0].command, "cmd3");
+    }
+
+    #[test]
+    fn exporta_un_script_legible() {
+        let dir = std::env::temp_dir().join(format!("termita-export-{}", std::process::id()));
+        let mut history = History::load_from(None);
+        history.time_zone = TimeZone::UTC;
+        history.entries = vec![
+            entry("ls -la", 1_796_725_294, 0),
+            entry("false", 1_796_725_300, 1),
+        ];
+        let path = history.export_to(&dir).unwrap();
+        assert!(path.starts_with(&dir));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Historial de comandos de Termita\n\n\
+             # 08/12/2026 10:21:34\nls -la\n\
+             # 08/12/2026 10:21:40  ·  código 1\nfalse\n"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

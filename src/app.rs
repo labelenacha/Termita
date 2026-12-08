@@ -81,6 +81,9 @@ struct WindowState {
     sidebar_open: bool,
     /// Pestaña elegida del panel lateral.
     sidebar_tab: SidebarTab,
+    /// Resultado de la última exportación del historial (se muestra en el
+    /// panel hasta cambiar de pestaña del panel).
+    history_export: Option<Result<PathBuf, String>>,
     /// Árbol de carpetas del panel. Se crea al abrirlo por primera vez.
     tree: Option<FileTree>,
     /// Última posición del puntero sobre el panel lateral.
@@ -104,6 +107,7 @@ impl WindowState {
             cursor_left: false,
             sidebar_open: false,
             sidebar_tab: SidebarTab::Folders,
+            history_export: None,
             tree: None,
             sidebar_cursor: Point::ORIGIN,
             menu: None,
@@ -174,6 +178,11 @@ pub enum Message {
     ToggleAppMenu(window::Id),
     /// Entrada elegida en el menú de Termita.
     AppMenuSelected(window::Id, MenuItem),
+    /// Escribe un comando del historial en la línea de la pestaña activa,
+    /// sin ejecutarlo.
+    InsertCommand(window::Id, String),
+    /// Exporta el historial a un archivo (botón del disquete).
+    ExportHistory(window::Id),
     /// Hacer `cd` a una carpeta en la pestaña activa.
     EnterDirectory(window::Id, PathBuf),
     /// Abre o cierra el panel de plugins de una ventana.
@@ -407,6 +416,7 @@ impl Termita {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.sidebar_tab = tab;
                     state.menu = None;
+                    state.history_export = None;
                 }
             }
             Message::TreeClicked(window, path) => {
@@ -506,6 +516,30 @@ impl Termita {
                     tracing::warn!("no se pudo guardar la fuente elegida: {err:#}");
                 }
             }
+            Message::InsertCommand(window, command) => {
+                if let Some(tab) = self.active_tab(window)
+                    && !tab.session.insert_command(&command)
+                {
+                    tracing::info!(
+                        "historial: hay otro programa en primer plano; no se escribe nada"
+                    );
+                }
+            }
+            Message::ExportHistory(window) => {
+                let result = match (&self.history, History::export_dir()) {
+                    (Some(history), Some(dir)) => {
+                        history.export_to(&dir).map_err(|err| format!("{err:#}"))
+                    }
+                    (None, _) => return Task::none(),
+                    (_, None) => Err("no se encontró la carpeta personal".to_owned()),
+                };
+                if let Err(err) = &result {
+                    tracing::warn!("no se pudo exportar el historial: {err}");
+                }
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.history_export = Some(result);
+                }
+            }
             Message::EnterDirectory(window, path) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
@@ -588,6 +622,7 @@ impl Termita {
                 active,
                 tree: state.tree.as_ref(),
                 history: self.history.as_ref(),
+                history_export: state.history_export.as_ref(),
             };
             body = body.push(sidebar::view(
                 window,

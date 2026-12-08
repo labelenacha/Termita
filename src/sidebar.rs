@@ -18,7 +18,7 @@ use iced::{
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 
 use crate::file_tree::{FileTree, Row};
 use crate::history::{Entry as HistoryEntry, History};
@@ -99,6 +99,9 @@ pub struct SidebarContent<'a> {
     pub active: SidebarTab,
     pub tree: Option<&'a FileTree>,
     pub history: Option<&'a History>,
+    /// Resultado de la última exportación del historial en esta ventana:
+    /// archivo creado o mensaje de error.
+    pub history_export: Option<&'a Result<PathBuf, String>>,
 }
 
 pub fn view<'a>(
@@ -113,6 +116,7 @@ pub fn view<'a>(
         active,
         tree,
         history,
+        history_export,
     } = content;
 
     let tab_buttons = tabs
@@ -125,6 +129,8 @@ pub fn view<'a>(
         .push(Space::new().width(Fill));
     if active == SidebarTab::Folders {
         header_row = header_row.extend(folder_actions(window, tree, palette));
+    } else if active == SidebarTab::History {
+        header_row = header_row.push(save_button(window, history, palette));
     }
     let header = container(header_row)
         .padding(iced::Padding::new(0.0).left(6).right(6))
@@ -133,7 +139,7 @@ pub fn view<'a>(
 
     let body = match active {
         SidebarTab::Folders => folders_body(window, tree, palette),
-        SidebarTab::History => history_body(history, scheme, palette),
+        SidebarTab::History => history_body(window, history, history_export, scheme, palette),
     };
 
     let panel = container(column![header, body])
@@ -251,8 +257,37 @@ fn folders_body<'a>(
     scrollable(list).width(Fill).height(Fill).into()
 }
 
+/// Botón con el disquete que exporta el historial a un archivo.
+fn save_button<'a>(
+    window: window::Id,
+    history: Option<&History>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let can_save = history.is_some_and(|history| !history.is_empty());
+    let icon = canvas::Canvas::new(SaveIcon {
+        color: if can_save {
+            palette.dim_text
+        } else {
+            palette.dim_text.mix(palette.background, 0.6)
+        },
+    })
+    .width(SAVE_ICON_SIZE.width)
+    .height(SAVE_ICON_SIZE.height);
+    button(
+        container(icon)
+            .height(FONT_SIZE * 1.3)
+            .align_y(Alignment::Center),
+    )
+    .padding([0, 6])
+    .on_press_maybe(can_save.then_some(Message::ExportHistory(window)))
+    .style(move |_theme, status| row_style(status, false, palette))
+    .into()
+}
+
 fn history_body<'a>(
+    window: window::Id,
     history: Option<&'a History>,
+    export: Option<&'a Result<PathBuf, String>>,
     scheme: &ColorScheme,
     palette: Palette,
 ) -> Element<'a, Message> {
@@ -265,15 +300,32 @@ fn history_body<'a>(
     let rows = history
         .newest_first()
         .take(HISTORY_ROWS)
-        .map(|entry| history_row(entry, tz, ok, failed, palette));
-    scrollable(column![].extend(rows).padding([0, 4]))
+        .map(|entry| history_row(window, entry, tz, ok, failed, palette));
+    let list = scrollable(column![].extend(rows).padding([0, 4]))
         .width(Fill)
-        .height(Fill)
-        .into()
+        .height(Fill);
+    match export {
+        Some(result) => {
+            let (message, message_color) = match result {
+                Ok(path) => (format!("Guardado en {}", path.display()), ok),
+                Err(err) => (format!("No se pudo guardar: {err}"), failed),
+            };
+            let notice = container(
+                text(message)
+                    .size(FONT_SIZE - 2.0)
+                    .color(color(message_color)),
+            )
+            .padding([2, 12]);
+            column![notice, list].into()
+        }
+        None => list.into(),
+    }
 }
 
 /// Una entrada del historial: resultado, comando y, debajo, fecha y hora.
+/// Se resalta al pasar el ratón; un clic escribe el comando en el terminal.
 fn history_row<'a>(
+    window: window::Id,
     entry: &'a HistoryEntry,
     tz: &TimeZone,
     ok: Rgb,
@@ -310,7 +362,12 @@ fn history_row<'a>(
         .width(Fill),
     ]
     .align_y(Alignment::Start);
-    container(content).width(Fill).padding([3, 8]).into()
+    button(content)
+        .width(Fill)
+        .padding([3, 8])
+        .on_press(Message::InsertCommand(window, entry.command.clone()))
+        .style(move |_theme, status| row_style(status, false, palette))
+        .into()
 }
 
 fn placeholder<'a>(message: &'a str, palette: Palette) -> Element<'a, Message> {
@@ -520,6 +577,61 @@ impl<M> Program<M> for UpIcon {
                 .with_width(line)
                 .with_line_cap(canvas::LineCap::Round)
                 .with_line_join(canvas::LineJoin::Round),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Disquete del botón que exporta el historial: contorno con la esquina
+/// superior derecha recortada, la ventanilla metálica arriba y la etiqueta
+/// abajo.
+struct SaveIcon {
+    color: Rgb,
+}
+
+const SAVE_ICON_SIZE: Size = Size::new(11.0, 11.0);
+
+impl<M> Program<M> for SaveIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let line = 1.2;
+        let h = line / 2.0;
+        let (w, ht) = (bounds.width, bounds.height);
+        let corner = w * 0.25;
+        let body = Path::new(|path| {
+            path.move_to(Point::new(h, h));
+            path.line_to(Point::new(w - h - corner, h));
+            path.line_to(Point::new(w - h, h + corner));
+            path.line_to(Point::new(w - h, ht - h));
+            path.line_to(Point::new(h, ht - h));
+            path.close();
+        });
+        let stroke = Stroke::default()
+            .with_color(color(self.color))
+            .with_width(line)
+            .with_line_join(canvas::LineJoin::Round);
+        frame.stroke(&body, stroke);
+        // Ventanilla de arriba.
+        frame.fill(
+            &Path::rectangle(Point::new(w * 0.27, h), Size::new(w * 0.38, ht * 0.3)),
+            color(self.color),
+        );
+        // Etiqueta de abajo.
+        frame.stroke(
+            &Path::rectangle(
+                Point::new(w * 0.22, ht * 0.56),
+                Size::new(w * 0.56, ht * 0.44 - h),
+            ),
+            stroke,
         );
         vec![frame.into_geometry()]
     }

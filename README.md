@@ -49,7 +49,7 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Sistema de plugins para extender la terminal.
   - [x] Panel derecho de plugins (menú de Termita → Plugins) para activarlos y desactivarlos; el estado se guarda en `~/.config/termita/plugins.toml`.
   - [x] Plugin «Carpetas» (instalado y activo por defecto): pestaña «Carpetas» del panel lateral izquierdo.
-  - [x] Plugin «Historial de comandos» (activo por defecto): pestaña «Historial» del panel lateral con cada comando, su fecha y hora y si terminó bien (✓) o con error (✗ y su código). Se guarda en `~/.local/share/termita/history.tsv`.
+  - [x] Plugin «Historial de comandos» (activo por defecto): pestaña «Historial» del panel lateral con cada comando, su fecha y hora y si terminó bien (✓) o con error (✗ y su código). Se guarda en `~/.local/share/termita/history.tsv`. Al pasar el ratón se resalta cada comando; un clic lo escribe en la línea de la shell (sin ejecutarlo) para revisarlo y pulsar Enter. El disquete de la cabecera exporta el historial a un script de `fish` en la carpeta de documentos (`termita-historial-<fecha>.fish`).
   - [x] El panel lateral tiene una pestaña por plugin activo; sin ninguno, desaparece su botón.
   - [x] Plugin «Temas» (activo por defecto): pestaña «Temas» del panel derecho con los temas incorporados y los de `~/.config/termita/themes/`; un clic aplica el tema a todas las ventanas y se recuerda entre arranques.
   - [x] Plugin «Fuentes» (activo por defecto): pestaña «Fuentes» del panel derecho con las fuentes monoespaciadas instaladas, cada una escrita en su propio estilo; un clic cambia la fuente de todas las ventanas sin reiniciar las sesiones y se recuerda entre arranques.
@@ -71,7 +71,8 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 
 ### Hito 9 — Historial de comandos
 - [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha). *Ya se guardan comando, fecha y código de salida (plugin del Hito 5); falta el directorio.*
-- [ ] Buscar en el historial para insertar o volver a ejecutar un comando.
+- [ ] Buscar en el historial para insertar o volver a ejecutar un comando. *Ya se puede insertar un comando con un clic en el panel lateral; falta el buscador.*
+- [x] Exportar el historial a un archivo (botón del disquete).
 - [x] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
 
 ## Requisitos
