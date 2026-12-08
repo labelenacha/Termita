@@ -499,6 +499,7 @@ impl Termita {
             }
             Message::TreeContextMenu(window, path) => {
                 let bar_height = self.tab_size().height;
+                let menu_scale = self.ui_text_size() / sidebar::BASE_TEXT_SIZE;
                 if let Some(state) = self.windows.get_mut(&window) {
                     if let Some(tree) = state.tree.as_mut() {
                         tree.select(&path);
@@ -508,10 +509,10 @@ impl Termita {
                     let cursor = state.sidebar_cursor;
                     let x = cursor
                         .x
-                        .min(state.size.width - sidebar::MENU_WIDTH)
+                        .min(state.size.width - sidebar::MENU_WIDTH * menu_scale)
                         .max(0.0);
                     let y = (cursor.y + bar_height)
-                        .min(state.size.height - sidebar::MENU_HEIGHT)
+                        .min(state.size.height - sidebar::MENU_HEIGHT * menu_scale)
                         .max(0.0);
                     state.menu = Some((path, Point::new(x, y)));
                 }
@@ -691,6 +692,7 @@ impl Termita {
         let plugin_panel_open = state.is_some_and(|state| state.plugin_panel);
         let settings_panel_open = state.is_some_and(|state| state.settings_panel);
         let tab_size = self.tab_size();
+        let ui_text = self.ui_text_size();
         let app_menu_open = state.is_some_and(|state| state.app_menu);
         let bar = tab_bar::view(
             window,
@@ -742,6 +744,7 @@ impl Termita {
                 content,
                 self.config.sidebar.width,
                 &self.colors,
+                ui_text,
             ));
         }
         body = body.push(terminal);
@@ -768,6 +771,7 @@ impl Termita {
                     default_font: self.config.font.family.as_deref(),
                 },
                 &self.colors,
+                ui_text,
             ));
         }
         if settings_panel_open && let Some(state) = state {
@@ -781,6 +785,7 @@ impl Termita {
                     capturing: state.capturing,
                 },
                 &self.colors,
+                ui_text,
             ));
         }
 
@@ -788,14 +793,18 @@ impl Termita {
         let menu: Option<(Element<'_, Message>, Point)> = match state {
             Some(state) if state.app_menu => {
                 // Bajo la flecha, alineado con el borde derecho de la barra.
-                let x = (state.size.width - tab_bar::MENU_WIDTH - tab_bar::BAR_PADDING).max(0.0);
+                let x = (state.size.width - tab_bar::menu_width(ui_text) - tab_bar::BAR_PADDING)
+                    .max(0.0);
                 Some((
-                    tab_bar::app_menu(window, &self.colors),
+                    tab_bar::app_menu(window, &self.colors, ui_text),
                     Point::new(x, tab_size.height),
                 ))
             }
             Some(state) => state.menu.as_ref().map(|(path, position)| {
-                (sidebar::context_menu(window, path, &self.colors), *position)
+                (
+                    sidebar::context_menu(window, path, &self.colors, ui_text),
+                    *position,
+                )
             }),
             None => None,
         };
@@ -959,6 +968,17 @@ impl Termita {
             Action::NextTab => self.workspace.cycle(window, 1),
             Action::PreviousTab => self.workspace.cycle(window, -1),
             Action::Copy => return self.copy_selection(active),
+            Action::PreviousBlock | Action::NextBlock => {
+                if let Some(tab) = self.active_tab(window) {
+                    tab.session.jump_to_block(action == Action::NextBlock);
+                }
+            }
+            Action::CopyBlockOutput => {
+                return self
+                    .active_tab(window)
+                    .and_then(|tab| tab.session.block_output())
+                    .map_or_else(Task::none, iced::clipboard::write);
+            }
             Action::Paste => {
                 return active.map_or_else(Task::none, |id| {
                     iced::clipboard::read().map(move |text| Message::Paste(id, text))
@@ -1092,10 +1112,20 @@ impl Termita {
         }
     }
 
+    /// Tamaño del texto de la interfaz (barra, menús y paneles).
+    fn ui_text_size(&self) -> f32 {
+        self.settings.value(Setting::UiFontSize, &self.config)
+    }
+
     fn tab_size(&self) -> TabSize {
         TabSize {
             width: self.settings.value(Setting::TabWidth, &self.config),
-            height: self.settings.value(Setting::TabHeight, &self.config),
+            // La barra nunca es más baja que su texto.
+            height: self
+                .settings
+                .value(Setting::TabHeight, &self.config)
+                .max((self.ui_text_size() * 1.85).ceil()),
+            text_size: self.ui_text_size(),
         }
     }
 

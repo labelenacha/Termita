@@ -66,8 +66,9 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [ ] Los plugins pueden registrar sus propias acciones.
 
 ### Hito 8 — Bloques de comandos
-- [ ] Agrupar cada comando con su salida en un bloque.
-- [ ] Saltar entre bloques, copiar la salida de un bloque y ver su código de salida y duración.
+- [x] Agrupar cada comando con su salida en un bloque (fish marca el prompt y la orden con un hipervínculo OSC 8 que vive en el propio grid).
+- [x] Saltar entre bloques (`Ctrl+Shift+↑/↓`), copiar la salida de un bloque (`Ctrl+Shift+O`) y ver su código de salida y duración (barra verde/roja y etiqueta a la derecha de la orden).
+- [ ] Seleccionar un bloque con el ratón y menú contextual del bloque.
 
 ### Hito 9 — Historial de comandos
 - [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha). *Ya se guardan comando, fecha y código de salida (plugin del Hito 5); falta el directorio.*
@@ -78,6 +79,7 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 ### Hito 10 — Menú de configuración
 - [x] Panel lateral derecho que se abre desde «Configuración» del menú de Termita (o con `Ctrl+,`).
 - [x] Cambiar el tamaño de la fuente del terminal.
+- [x] Cambiar el tamaño del texto de la interfaz (barra de pestañas, menús y paneles).
 - [x] Ver y modificar los atajos de teclado.
 - [x] Cambiar el tamaño de las pestañas.
 - [x] Cambiar el padding del texto del terminal.
@@ -158,7 +160,7 @@ En el panel derecho (flecha del extremo derecho de la barra → **Plugins**):
 
 En el panel de configuración (flecha del extremo derecho de la barra → **Configuración**, o `Ctrl+,`):
 
-- **APARIENCIA**: tamaño de la fuente, padding del terminal, ancho de las pestañas y alto de la barra, con un deslizador y botones `−`/`+`. Los cambios se ven al momento en todas las ventanas, sin reiniciar las sesiones. **`↺`** vuelve al valor de `config.toml`.
+- **APARIENCIA**: tamaño de la fuente del terminal, tamaño del texto de la interfaz (barra de pestañas, menús y paneles), padding del terminal, ancho de las pestañas y alto de la barra, con un deslizador y botones `−`/`+`. Los cambios se ven al momento en todas las ventanas, sin reiniciar las sesiones. **`↺`** vuelve al valor de `config.toml`.
 - **ATAJOS**: la combinación de cada acción. **Clic en una combinación** y pulsar la nueva (`Escape` cancela, `Retroceso` la deja sin atajo); si otra acción la usaba, se queda sin atajo. **`↺`** vuelve al atajo de `config.toml`.
 - **Restablecer todo**: descarta todos los cambios hechos desde el menú.
 - Los cambios se guardan en `~/.config/termita/settings.toml`; `config.toml` no se modifica.
@@ -189,6 +191,9 @@ padding = 8.0
 width = 260.0
 show_hidden = false          # mostrar archivos y carpetas ocultos
 respect_gitignore = true     # ocultar lo que excluye .gitignore
+
+[ui]
+font_size = 13.0             # texto de la barra de pestañas, menús y paneles
 
 [tabs]
 width = 230.0                # ancho de cada pestaña

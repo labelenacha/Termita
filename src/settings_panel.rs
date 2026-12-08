@@ -20,7 +20,6 @@ use crate::terminal_view::color;
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 320.0;
-const FONT_SIZE: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 30.0;
 
 /// Pestañas del panel de configuración.
@@ -55,15 +54,16 @@ pub fn view<'a>(
     window: window::Id,
     content: SettingsContent<'a>,
     scheme: &ColorScheme,
+    text_size: f32,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    let palette = Palette::from_scheme(scheme, text_size);
 
     let tabs = SettingsTab::ALL
         .into_iter()
         .map(|tab| tab_button(window, tab, tab == content.tab, palette));
     let close = button(
         text("×")
-            .size(FONT_SIZE + 2.0)
+            .size(palette.text_size + 2.0)
             .shaping(Shaping::Advanced)
             .color(color(palette.dim_text)),
     )
@@ -79,7 +79,7 @@ pub fn view<'a>(
             .push(close),
     )
     .padding(iced::Padding::new(0.0).left(6).right(6))
-    .height(HEADER_HEIGHT)
+    .height(palette.scale(HEADER_HEIGHT))
     .align_y(Alignment::Center);
 
     let body: Element<'a, Message> = match content.tab {
@@ -95,7 +95,7 @@ pub fn view<'a>(
     let reset_all = container(
         button(
             text("Restablecer todo")
-                .size(FONT_SIZE - 1.0)
+                .size(palette.text_size - 1.0)
                 .color(color(palette.dim_text)),
         )
         .padding([4, 10])
@@ -111,7 +111,7 @@ pub fn view<'a>(
         scrollable(body).width(Fill).height(Fill),
         reset_all
     ])
-    .width(Length::Fixed(WIDTH))
+    .width(Length::Fixed(palette.scale(WIDTH)))
     .height(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(color(palette.background))),
@@ -127,7 +127,7 @@ fn tab_button<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let label = text(tab.label())
-        .size(FONT_SIZE - 2.0)
+        .size(palette.text_size - 2.0)
         .color(color(if active {
             palette.text
         } else {
@@ -152,7 +152,7 @@ fn tab_button<'a>(
 fn reset_button<'a>(on_press: Message, palette: Palette) -> Element<'a, Message> {
     button(
         text("↺")
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .shaping(Shaping::Advanced)
             .color(color(palette.dim_text)),
     )
@@ -169,7 +169,7 @@ fn small_button<'a>(
 ) -> Element<'a, Message> {
     button(
         text(label)
-            .size(FONT_SIZE + 1.0)
+            .size(palette.text_size + 1.0)
             .shaping(Shaping::Advanced)
             .color(color(palette.text)),
     )
@@ -190,11 +190,11 @@ fn setting_card<'a>(
 
     let mut title = row![
         text(setting.label())
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .color(color(palette.text))
             .width(Fill),
         text(format!("{value:.0} px"))
-            .size(FONT_SIZE - 1.0)
+            .size(palette.text_size - 1.0)
             .color(color(palette.dim_text)),
     ]
     .spacing(6)
@@ -227,7 +227,7 @@ fn setting_card<'a>(
             title,
             control,
             text(origin)
-                .size(FONT_SIZE - 2.0)
+                .size(palette.text_size - 2.0)
                 .color(color(palette.dim_text))
         ]
         .spacing(6)
@@ -245,7 +245,7 @@ fn shortcuts<'a>(
         "Clic en un atajo y pulsa la nueva combinación. \
          Escape cancela; Retroceso deja la acción sin atajo.",
     )
-    .size(FONT_SIZE - 2.0)
+    .size(palette.text_size - 2.0)
     .color(color(palette.dim_text));
 
     let rows = Action::ALL.into_iter().map(|action| {
@@ -260,7 +260,7 @@ fn shortcuts<'a>(
         };
         let combo = button(
             text(label)
-                .size(FONT_SIZE - 1.0)
+                .size(palette.text_size - 1.0)
                 .shaping(Shaping::Advanced)
                 .color(color(if capturing {
                     palette.accent
@@ -274,7 +274,7 @@ fn shortcuts<'a>(
 
         let mut line = row![
             text(action.label())
-                .size(FONT_SIZE - 1.0)
+                .size(palette.text_size - 1.0)
                 .color(color(palette.text))
                 .width(Fill),
             combo,

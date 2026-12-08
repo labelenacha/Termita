@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::Side;
-use alacritty_terminal::term::TermMode;
+use alacritty_terminal::index::{Column, Line, Side};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::CursorShape;
 use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::alignment;
@@ -20,7 +20,7 @@ use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector}
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
 use crate::input::{self, MouseAction, MouseButton, MouseEncoding};
-use crate::session::{SelectionKind, Session, SessionId, ViewportCell};
+use crate::session::{self, SelectionKind, Session, SessionId, ViewportCell};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -380,7 +380,96 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
     }
 }
 
+/// Filas que se miran hacia arriba para saber a qué bloque pertenece la
+/// primera fila visible.
+const BLOCK_LOOKBACK: i32 = 2000;
+
 impl<Message> TerminalView<'_, Message> {
+    /// Marca los bloques de comandos visibles: una barra fina a la izquierda
+    /// (verde si el comando salió bien, roja si no), un fondo tenue en el
+    /// bloque con el foco y, si hay hueco al final de la línea de órdenes, su
+    /// estado y duración. Devuelve esas etiquetas para dibujarlas encima del
+    /// texto: `(fila, columna, texto, color)`.
+    fn draw_blocks<T>(
+        &self,
+        frame: &mut Frame,
+        term: &Term<T>,
+        offset: i32,
+        cell: Size,
+    ) -> Vec<(i32, usize, String, Rgb)> {
+        // Los programas a pantalla completa (`vim`, `btop`…) no tienen bloques.
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return Vec::new();
+        }
+        let screen_lines = term.screen_lines() as i32;
+        let columns = term.columns();
+        let marks: Vec<Option<u64>> = (0..screen_lines)
+            .map(|row| session::row_block(term, Line(row - offset)))
+            .collect();
+        if marks.iter().all(Option::is_none) && term.grid().history_size() == 0 {
+            return Vec::new();
+        }
+
+        // Bloque de la fila de arriba si su prompt quedó por encima.
+        let top = -offset;
+        let lowest = (top - BLOCK_LOOKBACK).max(term.topmost_line().0);
+        let mut current = (lowest..top)
+            .rev()
+            .find_map(|line| session::row_block(term, Line(line)));
+
+        let focused = self.session.focused_block();
+        let bar = (cell.width * 0.2).clamp(2.0, 4.0);
+        let mut labels = Vec::new();
+        for (row, mark) in marks.iter().enumerate() {
+            let row = row as i32;
+            if mark.is_some() {
+                current = *mark;
+            }
+            let Some(id) = current else { continue };
+            let y = row as f32 * cell.height;
+            if focused == Some(id) {
+                frame.fill_rectangle(
+                    Point::new(0.0, y),
+                    Size::new(columns as f32 * cell.width, cell.height),
+                    Color {
+                        a: 0.35,
+                        ..color(self.scheme.selection_background)
+                    },
+                );
+            }
+            let Some(finished) = self.session.block_status(id) else {
+                continue;
+            };
+            let rgb = if finished.success() {
+                self.scheme.normal[2]
+            } else {
+                self.scheme.normal[1]
+            };
+            frame.fill_rectangle(
+                Point::new(0.0, y),
+                Size::new(bar, cell.height),
+                Color {
+                    a: 0.8,
+                    ..color(rgb)
+                },
+            );
+
+            // Etiqueta en la última fila de la línea de órdenes, si cabe.
+            let last_command_row =
+                mark.is_some() && marks.get(row as usize + 1).copied().flatten() != Some(id);
+            if last_command_row {
+                let text = finished.label();
+                let width = text.chars().count() + 1;
+                if let Some(column) = columns.checked_sub(width)
+                    && free_cells(term, Line(row - offset), column.saturating_sub(1), columns)
+                {
+                    labels.push((row, column, text, rgb));
+                }
+            }
+        }
+        labels
+    }
+
     fn draw_inner(&self, renderer: &Renderer, bounds: Rectangle) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let metrics = self.metrics;
@@ -398,6 +487,7 @@ impl<Message> TerminalView<'_, Message> {
         let selection = content.selection;
 
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), color(default_bg));
+        let labels = self.draw_blocks(&mut frame, &term, offset, cell);
 
         let mut run = TextRun::default();
         for indexed in content.display_iter {
@@ -474,6 +564,22 @@ impl<Message> TerminalView<'_, Message> {
         }
         run.flush(&mut frame, metrics);
 
+        for (row, column, text, rgb) in labels {
+            frame.fill_text(canvas::Text {
+                content: text,
+                position: Point::new(column as f32 * cell.width, row as f32 * cell.height),
+                color: Color {
+                    a: 0.75,
+                    ..color(rgb)
+                },
+                size: Pixels(metrics.font_size),
+                line_height: LineHeight::Absolute(Pixels(metrics.height)),
+                font: metrics.font,
+                shaping: Shaping::Advanced,
+                ..canvas::Text::default()
+            });
+        }
+
         // Cursor.
         let cursor_row = cursor.point.line.0 + offset;
         if cursor.shape != CursorShape::Hidden
@@ -513,6 +619,15 @@ impl<Message> TerminalView<'_, Message> {
 
         vec![frame.into_geometry()]
     }
+}
+
+/// ¿Están vacías las celdas `from..to` de la fila `line`?
+fn free_cells<T>(term: &Term<T>, line: Line, from: usize, to: usize) -> bool {
+    let row = &term.grid()[line];
+    (from..to).all(|column| {
+        let cell = &row[Column(column)];
+        cell.c == ' ' && !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+    })
 }
 
 fn draw_cursor(

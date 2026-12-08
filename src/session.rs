@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier};
@@ -20,6 +21,8 @@ use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty;
 use anyhow::{Context, Result};
 use futures::channel::mpsc;
+
+use crate::blocks::{self, Block, Finished};
 
 /// Identificador único de una sesión dentro del proceso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,15 +55,32 @@ pub enum SessionEvent {
 /// Prefijo de la secuencia de título con la que fish avisa del fin de un comando.
 const COMMAND_MARK: &str = "termita-cmd;";
 
-/// Código fish que Termita carga con `--init-command`: tras cada comando,
-/// emite un título especial (`OSC 2`) con el estado de salida y el comando
-/// codificado como URL. `alacritty_terminal` lo entrega como un cambio de
-/// título; [`EventProxy`] lo intercepta y nunca llega a mostrarse (fish pone
-/// su título de verdad justo después, al dibujar el prompt).
-pub const FISH_INTEGRATION: &str = "function __termita_postexec --on-event fish_postexec; \
+/// Código fish que Termita carga con `--init-command`:
+///
+/// - Antes de cada prompt abre un hipervínculo OSC 8 `termita-block:<n>` que
+///   se cierra al ejecutar el comando: marca en el grid el prompt y la línea
+///   de órdenes de cada bloque (ver [`crate::blocks`]).
+/// - Tras cada comando emite un título especial (`OSC 2`) con el estado de
+///   salida, la duración en ms, el número de bloque y el comando codificado
+///   como URL. `alacritty_terminal` lo entrega como un cambio de título;
+///   [`EventProxy`] lo intercepta y nunca llega a mostrarse (fish pone su
+///   título de verdad justo después, al dibujar el prompt).
+pub const FISH_INTEGRATION: &str = "set -g __termita_block 0; \
+function __termita_prompt --on-event fish_prompt; \
+set -g __termita_block (math $__termita_block + 1); \
+printf '\\e]8;id=termita-%s;termita-block:%s\\a' $__termita_block $__termita_block; \
+end; \
+function __termita_preexec --on-event fish_preexec; \
+printf '\\e]8;;\\a'; \
+end; \
+function __termita_postexec --on-event fish_postexec; \
 set -l s $status; \
-printf '\\e]2;termita-cmd;%s;%s\\a' $s (string escape --style=url -- $argv[1]); \
+printf '\\e]8;;\\a\\e]2;termita-cmd;%s;%s;%s;%s\\a' $s $CMD_DURATION $__termita_block \
+(string escape --style=url -- $argv[1]); \
 end";
+
+/// Máximo de estados de bloques que se recuerdan por sesión.
+const MAX_FINISHED: usize = 4096;
 
 /// Tamaño del terminal en celdas y en píxeles por celda.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +173,10 @@ pub struct Session {
     /// Tamaño compartido con el [`EventProxy`] para contestar consultas de tamaño.
     reported_size: Arc<Mutex<WindowSize>>,
     events: Arc<Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>>,
+    /// Cómo terminó cada bloque, por número (lo rellena el [`EventProxy`]).
+    finished: Arc<Mutex<HashMap<u64, Finished>>>,
+    /// Bloque al que se saltó por última vez, resaltado en la vista.
+    focused_block: Mutex<Option<u64>>,
 }
 
 impl Session {
@@ -165,6 +189,7 @@ impl Session {
             events: sender,
             pty: Arc::new(OnceLock::new()),
             size: Arc::new(Mutex::new(size.window_size())),
+            finished: Arc::new(Mutex::new(HashMap::new())),
         };
 
         let term_config = term::Config {
@@ -204,6 +229,8 @@ impl Session {
             size,
             reported_size: proxy.size,
             events: Arc::new(Mutex::new(Some(receiver))),
+            finished: proxy.finished,
+            focused_block: Mutex::new(None),
         })
     }
 
@@ -296,6 +323,7 @@ impl Session {
         }
         // Al escribir, el usuario quiere ver el final de la salida.
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.set_focused_block(None);
         let _ = self.notifier.0.send(Msg::Input(bytes.into()));
     }
 
@@ -350,6 +378,86 @@ impl Session {
         self.term.lock().scroll_display(Scroll::Delta(lines));
     }
 
+    /// Bloques de comandos de todo el grid (historial incluido), en orden.
+    #[cfg(test)]
+    pub fn blocks(&self) -> Vec<Block> {
+        let term = self.term.lock();
+        self.blocks_in(&term)
+    }
+
+    fn blocks_in<T>(&self, term: &Term<T>) -> Vec<Block> {
+        let marks = (term.topmost_line().0..=term.bottommost_line().0)
+            .filter_map(|line| row_block(term, Line(line)).map(|id| (line, id)));
+        let last_line = term.grid().cursor.point.line.0;
+        match self.finished.lock() {
+            Ok(finished) => blocks::build(marks, last_line, &finished),
+            Err(_) => blocks::build(marks, last_line, &HashMap::new()),
+        }
+    }
+
+    /// Cómo terminó el bloque `id`, si ya terminó.
+    pub fn block_status(&self, id: u64) -> Option<Finished> {
+        self.finished.lock().ok()?.get(&id).copied()
+    }
+
+    /// Bloque con el foco (el último al que se saltó).
+    pub fn focused_block(&self) -> Option<u64> {
+        self.focused_block.lock().ok().and_then(|focused| *focused)
+    }
+
+    fn set_focused_block(&self, id: Option<u64>) {
+        if let Ok(mut focused) = self.focused_block.lock() {
+            *focused = id;
+        }
+    }
+
+    /// Salta al bloque anterior (`forward = false`) o siguiente y lo deja
+    /// arriba del todo en la vista. Pasado el último bloque terminado se
+    /// suelta el foco y se vuelve al final de la salida.
+    pub fn jump_to_block(&self, forward: bool) {
+        let mut term = self.term.lock();
+        let blocks = self.blocks_in(&term);
+        let from = self.focused_block();
+        let target = if forward {
+            blocks::next(&blocks, from)
+        } else {
+            blocks::previous(&blocks, from).or_else(|| {
+                // Ya en el primero: se queda donde está.
+                from.and_then(|id| blocks.iter().find(|b| b.id == id))
+            })
+        };
+        match target {
+            Some(block) => {
+                let top = -(term.grid().display_offset() as i32);
+                term.scroll_display(Scroll::Delta(top - block.start));
+                self.set_focused_block(Some(block.id));
+            }
+            None => {
+                term.scroll_display(Scroll::Bottom);
+                self.set_focused_block(None);
+            }
+        }
+    }
+
+    /// Texto de la salida del bloque con el foco o, sin foco, del último
+    /// bloque terminado. Sin las líneas vacías del final.
+    pub fn block_output(&self) -> Option<String> {
+        let term = self.term.lock();
+        let blocks = self.blocks_in(&term);
+        let block = match self.focused_block() {
+            Some(id) => blocks.iter().find(|b| b.id == id),
+            None => blocks.iter().rev().find(|b| b.finished.is_some()),
+        }?;
+        let (first, last) = block.output()?;
+        let last_column = Column(term.columns().saturating_sub(1));
+        let text = term.bounds_to_string(
+            Point::new(Line(first), Column(0)),
+            Point::new(Line(last), last_column),
+        );
+        let text = text.trim_end();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     /// Texto visible en pantalla, una línea por fila (sin espacios finales).
     #[cfg(test)]
     pub fn visible_text(&self) -> String {
@@ -371,6 +479,17 @@ impl Session {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// Bloque cuya marca (hipervínculo de [`FISH_INTEGRATION`]) aparece en la
+/// fila `line`, si hay alguna.
+pub fn row_block<T>(term: &Term<T>, line: Line) -> Option<u64> {
+    let row = &term.grid()[line];
+    (0..term.columns()).find_map(|column| {
+        let cell = &row[Column(column)];
+        cell.extra.as_ref()?;
+        blocks::block_from_uri(cell.hyperlink()?.uri())
+    })
 }
 
 /// Convierte una celda visible en un punto del grid, teniendo en cuenta el
@@ -399,6 +518,7 @@ pub struct EventProxy {
     events: mpsc::UnboundedSender<SessionEvent>,
     pty: Arc<OnceLock<EventLoopSender>>,
     size: Arc<Mutex<WindowSize>>,
+    finished: Arc<Mutex<HashMap<u64, Finished>>>,
 }
 
 impl EventProxy {
@@ -411,6 +531,27 @@ impl EventProxy {
     fn forward(&self, event: SessionEvent) {
         let _ = self.events.unbounded_send(event);
     }
+
+    fn command_finished(&self, mark: CommandMark) {
+        if let Ok(mut finished) = self.finished.lock() {
+            if finished.len() >= MAX_FINISHED {
+                // Los bloques más viejos ya habrán salido del historial.
+                let oldest = mark.block.saturating_sub(MAX_FINISHED as u64 / 2);
+                finished.retain(|&id, _| id >= oldest);
+            }
+            finished.insert(
+                mark.block,
+                Finished {
+                    status: mark.status,
+                    duration: mark.duration,
+                },
+            );
+        }
+        self.forward(SessionEvent::CommandFinished {
+            command: mark.command,
+            status: mark.status,
+        });
+    }
 }
 
 impl EventListener for EventProxy {
@@ -418,9 +559,7 @@ impl EventListener for EventProxy {
         match event {
             Event::Wakeup => self.forward(SessionEvent::Wakeup),
             Event::Title(title) => match parse_command_mark(&title) {
-                Some((status, command)) => {
-                    self.forward(SessionEvent::CommandFinished { command, status });
-                }
+                Some(mark) => self.command_finished(mark),
                 None if title.starts_with(COMMAND_MARK) => {}
                 None => self.forward(SessionEvent::Title(title)),
             },
@@ -444,15 +583,29 @@ impl EventListener for EventProxy {
     }
 }
 
-/// Interpreta el título especial de [`FISH_INTEGRATION`]:
-/// `termita-cmd;<estado>;<comando codificado como URL>`.
-fn parse_command_mark(title: &str) -> Option<(i32, String)> {
-    let rest = title.strip_prefix(COMMAND_MARK)?;
-    let (status, command) = rest.split_once(';')?;
-    let status = status.trim().parse().ok()?;
-    let command = percent_decode(command.trim())?;
+/// Fin de un comando, según el título especial de [`FISH_INTEGRATION`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommandMark {
+    status: i32,
+    duration: Duration,
+    block: u64,
+    command: String,
+}
+
+/// Interpreta `termita-cmd;<estado>;<ms>;<bloque>;<comando codificado como URL>`.
+fn parse_command_mark(title: &str) -> Option<CommandMark> {
+    let mut fields = title.strip_prefix(COMMAND_MARK)?.splitn(4, ';');
+    let status = fields.next()?.trim().parse().ok()?;
+    let millis: u64 = fields.next()?.trim().parse().ok()?;
+    let block = fields.next()?.trim().parse().ok()?;
+    let command = percent_decode(fields.next()?.trim())?;
     let command = command.trim();
-    (!command.is_empty()).then(|| (status, command.to_owned()))
+    (!command.is_empty()).then(|| CommandMark {
+        status,
+        duration: Duration::from_millis(millis),
+        block,
+        command: command.to_owned(),
+    })
 }
 
 /// Decodifica `%XX` (UTF-8). Devuelve `None` si la secuencia es inválida.
@@ -525,16 +678,20 @@ mod tests {
     #[test]
     fn interpreta_la_marca_de_comando() {
         assert_eq!(
-            parse_command_mark("termita-cmd;0;echo%20hola%3B%20ls%20%7C%20wc"),
-            Some((0, "echo hola; ls | wc".to_owned()))
+            parse_command_mark("termita-cmd;0;12;3;echo%20hola%3B%20ls%20%7C%20wc"),
+            Some(CommandMark {
+                status: 0,
+                duration: Duration::from_millis(12),
+                block: 3,
+                command: "echo hola; ls | wc".to_owned(),
+            })
         );
-        assert_eq!(
-            parse_command_mark("termita-cmd;127;%C3%B1%0Afoo"),
-            Some((127, "ñ\nfoo".to_owned()))
-        );
-        assert_eq!(parse_command_mark("termita-cmd;1;"), None);
-        assert_eq!(parse_command_mark("termita-cmd;x;ls"), None);
-        assert_eq!(parse_command_mark("termita-cmd;0;%zz"), None);
+        let mark = parse_command_mark("termita-cmd;127;0;1;%C3%B1%0Afoo").unwrap();
+        assert_eq!((mark.status, mark.command.as_str()), (127, "ñ\nfoo"));
+        assert_eq!(parse_command_mark("termita-cmd;1;0;1;"), None);
+        assert_eq!(parse_command_mark("termita-cmd;x;0;1;ls"), None);
+        assert_eq!(parse_command_mark("termita-cmd;0;0;x;ls"), None);
+        assert_eq!(parse_command_mark("termita-cmd;0;0;1;%zz"), None);
         assert_eq!(parse_command_mark("~/proyecto"), None);
     }
 
@@ -586,6 +743,55 @@ mod tests {
                 ("echo 'a b'".to_owned(), 0),
             ]
         );
+    }
+
+    #[test]
+    fn fish_marca_los_bloques_de_comandos() {
+        if std::process::Command::new("fish")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return; // Sin fish no se puede probar la integración.
+        }
+        let options = SessionOptions {
+            shell: Some((
+                "fish".into(),
+                vec![
+                    "--no-config".into(),
+                    "--init-command".into(),
+                    FISH_INTEGRATION.into(),
+                ],
+            )),
+            scrollback: 100,
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        session.write("echo uno; echo dos\r");
+        session.write("false\r");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut blocks = session.blocks();
+        while (blocks.len() < 3 || blocks[1].finished.is_none()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            blocks = session.blocks();
+        }
+        assert_eq!(blocks.len(), 3, "{blocks:?}\n{}", session.visible_text());
+        assert_eq!(blocks[0].finished.map(|f| f.status), Some(0));
+        assert_eq!(blocks[1].finished.map(|f| f.status), Some(1));
+        assert_eq!(blocks[1].output(), None);
+        assert_eq!(blocks[2].finished, None);
+
+        // Sin foco se copia la salida del último bloque terminado (vacía);
+        // saltando hacia atrás se llega al primero.
+        assert_eq!(session.block_output(), None);
+        session.jump_to_block(false);
+        session.jump_to_block(false);
+        assert_eq!(session.focused_block(), Some(blocks[0].id));
+        assert_eq!(session.block_output().as_deref(), Some("uno\ndos"));
+        session.jump_to_block(true);
+        session.jump_to_block(true);
+        assert_eq!(session.focused_block(), None);
     }
 
     #[test]

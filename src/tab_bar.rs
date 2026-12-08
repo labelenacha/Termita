@@ -24,7 +24,7 @@ use iced::{
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
 use crate::session::SessionId;
-use crate::sidebar;
+use crate::sidebar::{self, BASE_TEXT_SIZE};
 use crate::terminal_view::color;
 
 /// Tamaño de las pestañas, en píxeles lógicos.
@@ -34,16 +34,17 @@ pub struct TabSize {
     pub width: f32,
     /// Alto de la barra.
     pub height: f32,
+    /// Tamaño del texto de la interfaz.
+    pub text_size: f32,
 }
 
-/// Caracteres del título por cada píxel de ancho de pestaña (26 en 230 px,
-/// lo justo para un título recortado y el `×`).
+/// Caracteres del título por cada píxel de ancho de pestaña con el texto a
+/// [`BASE_TEXT_SIZE`] (26 en 230 px, lo justo para un título recortado y el `×`).
 const TITLE_CHARS_PER_PIXEL: f32 = 26.0 / 230.0;
-const FONT_SIZE: f32 = 13.0;
 /// Radio de las esquinas superiores de cada pestaña.
 const TAB_RADIUS: f32 = 9.0;
 /// Ancho del menú de Termita.
-pub const MENU_WIDTH: f32 = 200.0;
+const MENU_WIDTH: f32 = 200.0;
 /// Margen horizontal de la barra (el menú se alinea con él).
 pub const BAR_PADDING: f32 = 4.0;
 
@@ -67,6 +68,11 @@ impl MenuItem {
     }
 }
 
+/// Ancho del menú de Termita con un tamaño de texto dado.
+pub fn menu_width(text_size: f32) -> f32 {
+    MENU_WIDTH * text_size / BASE_TEXT_SIZE
+}
+
 /// Lo que la barra necesita saber de cada pestaña.
 pub struct TabLabel {
     pub id: SessionId,
@@ -82,10 +88,12 @@ struct Palette {
     inactive: Rgb,
     text: Rgb,
     dim_text: Rgb,
+    /// Tamaño del texto de la interfaz.
+    text_size: f32,
 }
 
 impl Palette {
-    fn from_scheme(scheme: &ColorScheme) -> Self {
+    fn from_scheme(scheme: &ColorScheme, text_size: f32) -> Self {
         let black = Rgb::new(0, 0, 0);
         Self {
             bar: scheme.background.mix(black, 0.35),
@@ -93,6 +101,7 @@ impl Palette {
             inactive: scheme.background.mix(black, 0.27),
             text: scheme.foreground,
             dim_text: scheme.foreground.mix(scheme.background, 0.45),
+            text_size,
         }
     }
 }
@@ -108,7 +117,7 @@ pub fn view<'a>(
     size: TabSize,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    let palette = Palette::from_scheme(scheme, size.text_size);
 
     let mut bar = row![].spacing(1).height(Fill).align_y(Alignment::End);
     if let Some(open) = sidebar_open {
@@ -125,7 +134,7 @@ pub fn view<'a>(
 
     let new_tab = button(
         text("+")
-            .size(FONT_SIZE + 3.0)
+            .size(palette.text_size + 3.0)
             .color(color(palette.dim_text)),
     )
     .padding([2, 10])
@@ -188,17 +197,23 @@ fn tab_view<'a>(
         palette.dim_text
     };
 
-    let max_chars = ((size.width * TITLE_CHARS_PER_PIXEL) as usize).max(4);
+    // Caben menos caracteres cuanto mayor es el texto.
+    let chars = size.width * TITLE_CHARS_PER_PIXEL * BASE_TEXT_SIZE / size.text_size;
+    let max_chars = (chars as usize).max(4);
     let title = text(truncate(&tab.title, max_chars))
-        .size(FONT_SIZE)
+        .size(palette.text_size)
         .color(color(text_color))
         .wrapping(Wrapping::None)
         .width(Fill);
 
-    let close = button(text("×").size(FONT_SIZE + 1.0).color(color(text_color)))
-        .padding([0, 6])
-        .on_press(Message::CloseTab(tab.id))
-        .style(move |_theme, status| flat_button(status, palette));
+    let close = button(
+        text("×")
+            .size(palette.text_size + 1.0)
+            .color(color(text_color)),
+    )
+    .padding([0, 6])
+    .on_press(Message::CloseTab(tab.id))
+    .style(move |_theme, status| flat_button(status, palette));
 
     let label = row![title, close]
         .spacing(6)
@@ -231,8 +246,12 @@ fn tab_view<'a>(
 }
 
 /// Menú de Termita que se despliega bajo la flecha de la barra.
-pub fn app_menu<'a>(window: window::Id, scheme: &ColorScheme) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+pub fn app_menu<'a>(
+    window: window::Id,
+    scheme: &ColorScheme,
+    text_size: f32,
+) -> Element<'a, Message> {
+    let palette = Palette::from_scheme(scheme, text_size);
     let surface = palette.bar.mix(palette.text, 0.06);
     let mut items = column![].spacing(1);
     for item in MenuItem::ALL {
@@ -250,7 +269,7 @@ pub fn app_menu<'a>(window: window::Id, scheme: &ColorScheme) -> Element<'a, Mes
         items = items.push(
             button(
                 text(item.label())
-                    .size(FONT_SIZE)
+                    .size(palette.text_size)
                     .color(color(palette.text)),
             )
             .width(Fill)
@@ -261,7 +280,7 @@ pub fn app_menu<'a>(window: window::Id, scheme: &ColorScheme) -> Element<'a, Mes
     }
 
     container(items)
-        .width(MENU_WIDTH)
+        .width(menu_width(text_size))
         .padding(3)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(surface))),

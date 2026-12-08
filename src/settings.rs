@@ -28,6 +28,8 @@ use crate::keybindings::{Action, KeyCombo, Keymap};
 pub enum Setting {
     /// Tamaño de la fuente del terminal, en píxeles.
     FontSize,
+    /// Tamaño del texto de la interfaz (barra, menús y paneles).
+    UiFontSize,
     /// Margen interior del texto del terminal.
     Padding,
     /// Ancho de cada pestaña de la barra.
@@ -37,8 +39,9 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 4] = [
+    pub const ALL: [Setting; 5] = [
         Setting::FontSize,
+        Setting::UiFontSize,
         Setting::Padding,
         Setting::TabWidth,
         Setting::TabHeight,
@@ -46,7 +49,8 @@ impl Setting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Setting::FontSize => "Tamaño de la fuente",
+            Setting::FontSize => "Tamaño de la fuente del terminal",
+            Setting::UiFontSize => "Tamaño del texto de la interfaz",
             Setting::Padding => "Padding del terminal",
             Setting::TabWidth => "Ancho de las pestañas",
             Setting::TabHeight => "Alto de la barra de pestañas",
@@ -57,6 +61,7 @@ impl Setting {
     pub fn range(self) -> (f32, f32, f32) {
         match self {
             Setting::FontSize => (8.0, 32.0, 1.0),
+            Setting::UiFontSize => (9.0, 24.0, 1.0),
             Setting::Padding => (0.0, 40.0, 1.0),
             Setting::TabWidth => (100.0, 400.0, 10.0),
             Setting::TabHeight => (24.0, 48.0, 1.0),
@@ -67,6 +72,7 @@ impl Setting {
     pub fn base(self, config: &Config) -> f32 {
         match self {
             Setting::FontSize => config.font.size,
+            Setting::UiFontSize => config.ui.font_size,
             Setting::Padding => config.window.padding,
             Setting::TabWidth => config.tabs.width,
             Setting::TabHeight => config.tabs.height,
@@ -86,6 +92,7 @@ impl Setting {
 #[serde(default)]
 pub struct Settings {
     font_size: Option<f32>,
+    ui_font_size: Option<f32>,
     padding: Option<f32>,
     tab_width: Option<f32>,
     tab_height: Option<f32>,
@@ -98,6 +105,7 @@ impl Settings {
     fn slot(&mut self, setting: Setting) -> &mut Option<f32> {
         match setting {
             Setting::FontSize => &mut self.font_size,
+            Setting::UiFontSize => &mut self.ui_font_size,
             Setting::Padding => &mut self.padding,
             Setting::TabWidth => &mut self.tab_width,
             Setting::TabHeight => &mut self.tab_height,
@@ -107,6 +115,7 @@ impl Settings {
     fn get(&self, setting: Setting) -> Option<f32> {
         match setting {
             Setting::FontSize => self.font_size,
+            Setting::UiFontSize => self.ui_font_size,
             Setting::Padding => self.padding,
             Setting::TabWidth => self.tab_width,
             Setting::TabHeight => self.tab_height,
@@ -252,6 +261,7 @@ mod tests {
             settings.value(Setting::Padding, &config),
             config.window.padding
         );
+        assert_eq!(settings.value(Setting::UiFontSize, &config), 13.0);
         assert_eq!(Settings::from_toml("").unwrap(), settings);
     }
 

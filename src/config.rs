@@ -22,6 +22,8 @@ pub struct Config {
     pub sidebar: SidebarConfig,
     /// Barra de pestañas.
     pub tabs: TabsConfig,
+    /// Interfaz (barra de pestañas, menús y paneles).
+    pub ui: UiConfig,
     /// Atajos de teclado: identificador de acción → combinación
     /// (`"ctrl+shift+t"`; `""` o `"none"` la dejan sin atajo).
     pub keybindings: BTreeMap<String, String>,
@@ -52,6 +54,7 @@ impl Default for Config {
             colors: ColorScheme::default(),
             sidebar: SidebarConfig::default(),
             tabs: TabsConfig::default(),
+            ui: UiConfig::default(),
             keybindings: BTreeMap::new(),
             scrollback: 10_000,
             renderer: Renderer::default(),
@@ -135,6 +138,21 @@ impl Default for TabsConfig {
             width: 230.0,
             height: 32.0,
         }
+    }
+}
+
+/// Interfaz: barra de pestañas, menús y paneles laterales.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Tamaño del texto de la interfaz en píxeles (el del terminal es
+    /// `[font] size`).
+    pub font_size: f32,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { font_size: 13.0 }
     }
 }
 
@@ -337,6 +355,7 @@ mod tests {
         assert_eq!(config.window, WindowConfig::default());
         assert_eq!(config.sidebar, SidebarConfig::default());
         assert_eq!(config.tabs, TabsConfig::default());
+        assert_eq!(config.ui, UiConfig::default());
         assert_eq!(
             config.keybindings.get("new_tab").map(String::as_str),
             Some("ctrl+shift+t")

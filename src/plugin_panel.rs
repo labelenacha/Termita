@@ -21,7 +21,6 @@ use crate::themes::{ThemeEntry, ThemeId};
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
-const FONT_SIZE: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 30.0;
 
 /// Pestañas del panel derecho.
@@ -66,8 +65,9 @@ pub fn view<'a>(
     window: window::Id,
     content: PanelContent<'a>,
     scheme: &ColorScheme,
+    text_size: f32,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    let palette = Palette::from_scheme(scheme, text_size);
     let PanelContent {
         tab,
         themes_enabled,
@@ -99,7 +99,7 @@ pub fn view<'a>(
         header_row = header_row.push(
             button(
                 text("⟳")
-                    .size(FONT_SIZE)
+                    .size(palette.text_size)
                     .shaping(Shaping::Advanced)
                     .color(color(palette.dim_text)),
             )
@@ -110,7 +110,7 @@ pub fn view<'a>(
     }
     let close = button(
         text("×")
-            .size(FONT_SIZE + 2.0)
+            .size(palette.text_size + 2.0)
             .shaping(Shaping::Advanced)
             .color(color(palette.dim_text)),
     )
@@ -119,7 +119,7 @@ pub fn view<'a>(
     .style(move |_theme, status| flat_button(status, palette));
     let header = container(header_row.push(close))
         .padding(iced::Padding::new(0.0).left(6).right(6))
-        .height(HEADER_HEIGHT)
+        .height(palette.scale(HEADER_HEIGHT))
         .align_y(Alignment::Center);
 
     let list: Element<'a, Message> = match tab {
@@ -139,7 +139,7 @@ pub fn view<'a>(
     };
 
     container(column![header, scrollable(list).width(Fill).height(Fill)])
-        .width(Length::Fixed(WIDTH))
+        .width(Length::Fixed(palette.scale(WIDTH)))
         .height(Fill)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.background))),
@@ -156,7 +156,7 @@ fn tab_button<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let label = text(tab.label())
-        .size(FONT_SIZE - 2.0)
+        .size(palette.text_size - 2.0)
         .color(color(if active {
             palette.text
         } else {
@@ -181,7 +181,7 @@ fn tab_button<'a>(
 /// cambian entre fuentes de programación (y sus ligaduras, si las tiene).
 const FONT_SAMPLE: &str = "AaBbGg 0O1lI {}[] => != -> ~/";
 /// Tamaño de la vista previa (algo mayor que el resto del panel).
-const PREVIEW_SIZE: f32 = 15.0;
+const PREVIEW_EXTRA: f32 = 2.0;
 
 /// Lista de fuentes: primero la predeterminada y después las instaladas.
 fn font_list<'a>(
@@ -217,7 +217,7 @@ fn font_list<'a>(
         list = list.push(
             container(
                 text("No se encontraron fuentes monoespaciadas instaladas.")
-                    .size(FONT_SIZE - 1.0)
+                    .size(palette.text_size - 1.0)
                     .color(color(palette.dim_text)),
             )
             .padding([6, 8]),
@@ -236,7 +236,7 @@ fn font_row<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let name = text(name)
-        .size(PREVIEW_SIZE)
+        .size(palette.text_size + PREVIEW_EXTRA)
         .shaping(Shaping::Advanced)
         .color(color(palette.text))
         .font(iced::Font {
@@ -252,13 +252,13 @@ fn font_row<'a>(
     if !origin.is_empty() {
         title = title.push(
             text(origin)
-                .size(FONT_SIZE - 2.0)
+                .size(palette.text_size - 2.0)
                 .shaping(Shaping::Advanced)
                 .color(color(palette.dim_text)),
         );
     }
     let sample = text(FONT_SAMPLE)
-        .size(PREVIEW_SIZE - 2.0)
+        .size(palette.text_size)
         .shaping(Shaping::Advanced)
         .font(font)
         .color(color(palette.dim_text));
@@ -281,7 +281,7 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
         ThemeId::File(file_name) => file_name.clone(),
     };
     let name = text(entry.name().to_owned())
-        .size(FONT_SIZE)
+        .size(palette.text_size)
         .shaping(Shaping::Advanced)
         .color(color(match entry {
             ThemeEntry::Valid(_) => palette.text,
@@ -297,7 +297,7 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
         })
         .width(Fill);
     let origin = text(origin)
-        .size(FONT_SIZE - 2.0)
+        .size(palette.text_size - 2.0)
         .shaping(Shaping::Advanced)
         .color(color(palette.dim_text));
     let title = row![name, origin].align_y(Alignment::Center).spacing(8);
@@ -317,7 +317,7 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
         }
         ThemeEntry::Broken { error, .. } => {
             let error = text(error.clone())
-                .size(FONT_SIZE - 2.0)
+                .size(palette.text_size - 2.0)
                 .shaping(Shaping::Advanced)
                 .color(color(palette.dim_text.mix(palette.background, 0.2)));
             container(column![title, error].spacing(4))
@@ -346,7 +346,7 @@ fn swatch<'a>(rgb: Rgb, palette: Palette) -> Element<'a, Message> {
 
 fn card<'a>(plugin: Plugin, enabled: bool, palette: Palette) -> Element<'a, Message> {
     let name = text(plugin.name())
-        .size(FONT_SIZE)
+        .size(palette.text_size)
         .color(color(if enabled {
             palette.text
         } else {
@@ -362,7 +362,7 @@ fn card<'a>(plugin: Plugin, enabled: bool, palette: Palette) -> Element<'a, Mess
         .on_toggle(move |on| Message::SetPluginEnabled(plugin, on))
         .style(move |_theme, status| toggler_style(status, palette));
     let description = text(plugin.description())
-        .size(FONT_SIZE - 1.0)
+        .size(palette.text_size - 1.0)
         .color(color(palette.dim_text));
 
     let surface = palette.background.mix(palette.text, 0.05);

@@ -26,7 +26,9 @@ use crate::plugins::Plugin;
 use crate::terminal_view::color;
 use jiff::tz::TimeZone;
 
-const FONT_SIZE: f32 = 13.0;
+/// Tamaño de texto de la interfaz para el que están pensadas las medidas
+/// fijas (cabeceras, menús, paneles); con otro tamaño se escalan.
+pub const BASE_TEXT_SIZE: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 30.0;
 /// Sangría por nivel del árbol.
 const INDENT: f32 = 14.0;
@@ -49,10 +51,12 @@ pub struct Palette {
     pub selected: Rgb,
     /// Color del directorio de trabajo de la pestaña activa.
     pub accent: Rgb,
+    /// Tamaño del texto de la interfaz (ajuste del menú de configuración).
+    pub text_size: f32,
 }
 
 impl Palette {
-    pub fn from_scheme(scheme: &ColorScheme) -> Self {
+    pub fn from_scheme(scheme: &ColorScheme, text_size: f32) -> Self {
         let black = Rgb::new(0, 0, 0);
         let background = scheme.background.mix(black, 0.35);
         Self {
@@ -62,7 +66,13 @@ impl Palette {
             hover: scheme.foreground.mix(background, 0.9),
             selected: scheme.selection_background,
             accent: scheme.normal[4],
+            text_size,
         }
+    }
+
+    /// Escala una medida pensada para [`BASE_TEXT_SIZE`] al tamaño actual.
+    pub fn scale(&self, value: f32) -> f32 {
+        value * self.text_size / BASE_TEXT_SIZE
     }
 }
 
@@ -109,8 +119,9 @@ pub fn view<'a>(
     content: SidebarContent<'a>,
     width: f32,
     scheme: &ColorScheme,
+    text_size: f32,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    let palette = Palette::from_scheme(scheme, text_size);
     let SidebarContent {
         tabs,
         active,
@@ -134,7 +145,7 @@ pub fn view<'a>(
     }
     let header = container(header_row)
         .padding(iced::Padding::new(0.0).left(6).right(6))
-        .height(HEADER_HEIGHT)
+        .height(palette.scale(HEADER_HEIGHT))
         .align_y(Alignment::Center);
 
     let body = match active {
@@ -163,7 +174,7 @@ fn tab_button<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let label = text(tab.label())
-        .size(FONT_SIZE - 2.0)
+        .size(palette.text_size - 2.0)
         .color(color(if active {
             palette.text
         } else {
@@ -203,7 +214,7 @@ fn folder_actions<'a>(
     // Mismo alto que el texto de `⟳`, para que los dos botones se igualen.
     let up = button(
         container(up_icon)
-            .height(FONT_SIZE * 1.3)
+            .height(palette.text_size * 1.3)
             .align_y(Alignment::Center),
     )
     .padding([0, 6])
@@ -211,7 +222,7 @@ fn folder_actions<'a>(
     .style(move |_theme, status| row_style(status, false, palette));
     let refresh = button(
         text("⟳")
-            .size(FONT_SIZE + 1.0)
+            .size(palette.text_size + 1.0)
             .shaping(Shaping::Advanced)
             .color(color(palette.dim_text)),
     )
@@ -239,7 +250,7 @@ fn folders_body<'a>(
         .into_owned();
     let project = container(
         text(project)
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .color(color(palette.text))
             .font(iced::Font {
                 weight: iced::font::Weight::Bold,
@@ -275,7 +286,7 @@ fn save_button<'a>(
     .height(SAVE_ICON_SIZE.height);
     button(
         container(icon)
-            .height(FONT_SIZE * 1.3)
+            .height(palette.text_size * 1.3)
             .align_y(Alignment::Center),
     )
     .padding([0, 6])
@@ -312,7 +323,7 @@ fn history_body<'a>(
             };
             let notice = container(
                 text(message)
-                    .size(FONT_SIZE - 2.0)
+                    .size(palette.text_size - 2.0)
                     .color(color(message_color)),
             )
             .padding([2, 12]);
@@ -345,17 +356,17 @@ fn history_row<'a>(
     }
     let content = row![
         text(mark)
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .shaping(Shaping::Advanced)
             .color(color(mark_color))
             .width(CHEVRON_WIDTH + 2.0),
         column![
             text(command)
-                .size(FONT_SIZE)
+                .size(palette.text_size)
                 .color(color(palette.text))
                 .wrapping(Wrapping::None),
             text(details)
-                .size(FONT_SIZE - 2.0)
+                .size(palette.text_size - 2.0)
                 .color(color(palette.dim_text))
                 .wrapping(Wrapping::None),
         ]
@@ -371,9 +382,13 @@ fn history_row<'a>(
 }
 
 fn placeholder<'a>(message: &'a str, palette: Palette) -> Element<'a, Message> {
-    container(text(message).size(FONT_SIZE).color(color(palette.dim_text)))
-        .padding([4, 12])
-        .into()
+    container(
+        text(message)
+            .size(palette.text_size)
+            .color(color(palette.dim_text)),
+    )
+    .padding([4, 12])
+    .into()
 }
 
 fn row_view<'a>(
@@ -402,12 +417,12 @@ fn row_view<'a>(
     let content = row![
         Space::new().width(INDENT * row.depth as f32),
         text(chevron)
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .shaping(Shaping::Advanced)
             .color(color(palette.dim_text))
             .width(CHEVRON_WIDTH),
         text(entry.name.as_str())
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .color(color(name_color))
             .wrapping(Wrapping::None)
             .width(Fill),
@@ -433,11 +448,12 @@ pub fn context_menu<'a>(
     window: window::Id,
     path: &FsPath,
     scheme: &ColorScheme,
+    text_size: f32,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    let palette = Palette::from_scheme(scheme, text_size);
     let enter = button(
         text("Entrar en la carpeta")
-            .size(FONT_SIZE)
+            .size(palette.text_size)
             .color(color(palette.text)),
     )
     .width(Fill)
@@ -446,7 +462,7 @@ pub fn context_menu<'a>(
     .style(move |_theme, status| row_style(status, false, palette));
 
     container(column![enter])
-        .width(MENU_WIDTH)
+        .width(palette.scale(MENU_WIDTH))
         .padding(3)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(
@@ -643,7 +659,8 @@ pub fn toggle_button<'a>(
     open: bool,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme);
+    // El icono no lleva texto: su tamaño no depende del de la interfaz.
+    let palette = Palette::from_scheme(scheme, BASE_TEXT_SIZE);
     let icon = canvas::Canvas::new(ToggleIcon {
         color: if open { palette.text } else { palette.dim_text },
         open,

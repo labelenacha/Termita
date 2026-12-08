@@ -30,10 +30,13 @@ pub enum Action {
     OpenSettings,
     ScrollPageUp,
     ScrollPageDown,
+    PreviousBlock,
+    NextBlock,
+    CopyBlockOutput,
 }
 
 impl Action {
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 15] = [
         Action::NewTab,
         Action::CloseTab,
         Action::NewWindow,
@@ -46,6 +49,9 @@ impl Action {
         Action::OpenSettings,
         Action::ScrollPageUp,
         Action::ScrollPageDown,
+        Action::PreviousBlock,
+        Action::NextBlock,
+        Action::CopyBlockOutput,
     ];
 
     /// Identificador estable, el que se usa en los archivos TOML.
@@ -63,6 +69,9 @@ impl Action {
             Action::OpenSettings => "open_settings",
             Action::ScrollPageUp => "scroll_page_up",
             Action::ScrollPageDown => "scroll_page_down",
+            Action::PreviousBlock => "previous_block",
+            Action::NextBlock => "next_block",
+            Action::CopyBlockOutput => "copy_block_output",
         }
     }
 
@@ -84,6 +93,9 @@ impl Action {
             Action::OpenSettings => "Abrir la configuración",
             Action::ScrollPageUp => "Subir una página del historial",
             Action::ScrollPageDown => "Bajar una página del historial",
+            Action::PreviousBlock => "Ir al comando anterior",
+            Action::NextBlock => "Ir al comando siguiente",
+            Action::CopyBlockOutput => "Copiar la salida del comando",
         }
     }
 
@@ -102,6 +114,9 @@ impl Action {
             Action::OpenSettings => "ctrl+comma",
             Action::ScrollPageUp => "shift+pageup",
             Action::ScrollPageDown => "shift+pagedown",
+            Action::PreviousBlock => "ctrl+shift+up",
+            Action::NextBlock => "ctrl+shift+down",
+            Action::CopyBlockOutput => "ctrl+shift+o",
         }
     }
 }
