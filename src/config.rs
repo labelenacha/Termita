@@ -5,6 +5,7 @@
 //! Se lee de `~/.config/termita/config.toml`; cualquier campo ausente toma su
 //! valor por defecto.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -19,6 +20,11 @@ pub struct Config {
     pub window: WindowConfig,
     pub colors: ColorScheme,
     pub sidebar: SidebarConfig,
+    /// Barra de pestañas.
+    pub tabs: TabsConfig,
+    /// Atajos de teclado: identificador de acción → combinación
+    /// (`"ctrl+shift+t"`; `""` o `"none"` la dejan sin atajo).
+    pub keybindings: BTreeMap<String, String>,
     /// Líneas máximas de historial (scrollback).
     pub scrollback: usize,
     /// Cómo se dibujan las ventanas.
@@ -45,6 +51,8 @@ impl Default for Config {
             window: WindowConfig::default(),
             colors: ColorScheme::default(),
             sidebar: SidebarConfig::default(),
+            tabs: TabsConfig::default(),
+            keybindings: BTreeMap::new(),
             scrollback: 10_000,
             renderer: Renderer::default(),
         }
@@ -107,6 +115,25 @@ impl Default for SidebarConfig {
             width: 260.0,
             show_hidden: false,
             respect_gitignore: true,
+        }
+    }
+}
+
+/// Barra de pestañas.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabsConfig {
+    /// Ancho de cada pestaña en píxeles lógicos.
+    pub width: f32,
+    /// Alto de la barra de pestañas.
+    pub height: f32,
+}
+
+impl Default for TabsConfig {
+    fn default() -> Self {
+        Self {
+            width: 230.0,
+            height: 32.0,
         }
     }
 }
@@ -309,6 +336,11 @@ mod tests {
         assert_eq!(config.colors, ColorScheme::default());
         assert_eq!(config.window, WindowConfig::default());
         assert_eq!(config.sidebar, SidebarConfig::default());
+        assert_eq!(config.tabs, TabsConfig::default());
+        assert_eq!(
+            config.keybindings.get("new_tab").map(String::as_str),
+            Some("ctrl+shift+t")
+        );
     }
 
     #[test]

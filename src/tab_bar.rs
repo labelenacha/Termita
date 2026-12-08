@@ -8,8 +8,10 @@
 //! - Clic central o `×`: cierra la pestaña.
 //! - `+`: abre una pestaña nueva.
 //! - Flecha del extremo derecho: abre el menú de Termita (configuración,
-//!   plugins, información). «Plugins» abre el panel derecho de plugins; el
-//!   resto todavía no hace nada.
+//!   plugins, información). «Configuración» y «Plugins» abren su panel
+//!   derecho; «Acerca de» todavía no hace nada.
+//!
+//! El ancho de las pestañas y el alto de la barra son ajustes ([`TabSize`]).
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::Wrapping;
@@ -25,11 +27,18 @@ use crate::session::SessionId;
 use crate::sidebar;
 use crate::terminal_view::color;
 
-/// Alto de la barra de pestañas en píxeles lógicos.
-pub const HEIGHT: f32 = 32.0;
-/// Ancho de cada pestaña: lo justo para un título recortado y el `×`.
-const TAB_WIDTH: f32 = 230.0;
-const MAX_TITLE_CHARS: usize = 26;
+/// Tamaño de las pestañas, en píxeles lógicos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabSize {
+    /// Ancho de cada pestaña.
+    pub width: f32,
+    /// Alto de la barra.
+    pub height: f32,
+}
+
+/// Caracteres del título por cada píxel de ancho de pestaña (26 en 230 px,
+/// lo justo para un título recortado y el `×`).
+const TITLE_CHARS_PER_PIXEL: f32 = 26.0 / 230.0;
 const FONT_SIZE: f32 = 13.0;
 /// Radio de las esquinas superiores de cada pestaña.
 const TAB_RADIUS: f32 = 9.0;
@@ -96,6 +105,7 @@ pub fn view<'a>(
     // activo (carpetas, historial; entonces no se muestra su botón).
     sidebar_open: Option<bool>,
     menu_open: bool,
+    size: TabSize,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme);
@@ -110,7 +120,7 @@ pub fn view<'a>(
         );
     }
     for (index, tab) in tabs.into_iter().enumerate() {
-        bar = bar.push(tab_view(window, tab, index == active, palette));
+        bar = bar.push(tab_view(window, tab, index == active, size, palette));
     }
 
     let new_tab = button(
@@ -156,7 +166,7 @@ pub fn view<'a>(
 
     container(content)
         .width(Fill)
-        .height(HEIGHT)
+        .height(size.height)
         .padding([0.0, BAR_PADDING])
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.bar))),
@@ -169,6 +179,7 @@ fn tab_view<'a>(
     window: window::Id,
     tab: TabLabel,
     is_active: bool,
+    size: TabSize,
     palette: Palette,
 ) -> Element<'a, Message> {
     let text_color = if is_active {
@@ -177,7 +188,8 @@ fn tab_view<'a>(
         palette.dim_text
     };
 
-    let title = text(truncate(&tab.title, MAX_TITLE_CHARS))
+    let max_chars = ((size.width * TITLE_CHARS_PER_PIXEL) as usize).max(4);
+    let title = text(truncate(&tab.title, max_chars))
         .size(FONT_SIZE)
         .color(color(text_color))
         .wrapping(Wrapping::None)
@@ -195,8 +207,8 @@ fn tab_view<'a>(
 
     let body = container(label)
         .padding([0, 10])
-        .width(Length::Fixed(TAB_WIDTH))
-        .height(Length::Fixed(HEIGHT - 4.0))
+        .width(Length::Fixed(size.width))
+        .height(Length::Fixed(size.height - 4.0))
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(if is_active {
                 palette.active

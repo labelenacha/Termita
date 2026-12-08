@@ -76,12 +76,12 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Conservar el historial entre sesiones, compartido por todas las pestañas y ventanas.
 
 ### Hito 10 — Menú de configuración
-- [ ] Panel lateral derecho que se abre desde «Configuración» del menú de Termita.
-- [ ] Cambiar el tamaño de la fuente del terminal.
-- [ ] Ver y modificar los atajos de teclado.
-- [ ] Cambiar el tamaño de las pestañas.
-- [ ] Cambiar el padding del texto del terminal.
-- [ ] Aplicar los cambios al momento en todas las ventanas y recordarlos entre arranques.
+- [x] Panel lateral derecho que se abre desde «Configuración» del menú de Termita (o con `Ctrl+,`).
+- [x] Cambiar el tamaño de la fuente del terminal.
+- [x] Ver y modificar los atajos de teclado.
+- [x] Cambiar el tamaño de las pestañas.
+- [x] Cambiar el padding del texto del terminal.
+- [x] Aplicar los cambios al momento en todas las ventanas y recordarlos entre arranques (en `~/.config/termita/settings.toml`, sin tocar `config.toml`).
 
 ## Requisitos
 
@@ -120,8 +120,11 @@ make uninstall                        # con el mismo PREFIX
 | `Ctrl+Shift+C` | Copiar el texto seleccionado |
 | `Ctrl+Shift+V` | Pegar desde el portapapeles |
 | `Ctrl+Shift+B` | Abrir o cerrar el panel lateral de carpetas |
+| `Ctrl+,` | Abrir o cerrar el panel de configuración |
 | `Shift+RePág` / `Shift+AvPág` | Desplazarse por el historial |
 | Rueda del ratón | Desplazarse por el historial |
+
+Todos los atajos salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág` se pueden reasignar en el panel de configuración o en `[keybindings]` de `config.toml`.
 
 Con el ratón, en el terminal:
 
@@ -153,6 +156,13 @@ En el panel derecho (flecha del extremo derecho de la barra → **Plugins**):
 - **FUENTES** (con el plugin «Fuentes» activo): fuentes monoespaciadas instaladas, cada una con su nombre y una línea de muestra escritos en ella; la activa va resaltada. **Clic en una fuente**: usarla en todas las ventanas. Ver [Fuentes](#fuentes).
 - **`×`**: cerrar el panel.
 
+En el panel de configuración (flecha del extremo derecho de la barra → **Configuración**, o `Ctrl+,`):
+
+- **APARIENCIA**: tamaño de la fuente, padding del terminal, ancho de las pestañas y alto de la barra, con un deslizador y botones `−`/`+`. Los cambios se ven al momento en todas las ventanas, sin reiniciar las sesiones. **`↺`** vuelve al valor de `config.toml`.
+- **ATAJOS**: la combinación de cada acción. **Clic en una combinación** y pulsar la nueva (`Escape` cancela, `Retroceso` la deja sin atajo); si otra acción la usaba, se queda sin atajo. **`↺`** vuelve al atajo de `config.toml`.
+- **Restablecer todo**: descarta todos los cambios hechos desde el menú.
+- Los cambios se guardan en `~/.config/termita/settings.toml`; `config.toml` no se modifica.
+
 Cada pestaña lanza siempre `fish`, independientemente de `$SHELL`.
 
 Al sacar una pestaña, su shell sigue en marcha con todo su historial. Una pestaña se cierra cuando termina su shell (por ejemplo, con `exit`); una ventana, cuando se queda sin pestañas; y Termita, al cerrarse la última ventana.
@@ -179,6 +189,24 @@ padding = 8.0
 width = 260.0
 show_hidden = false          # mostrar archivos y carpetas ocultos
 respect_gitignore = true     # ocultar lo que excluye .gitignore
+
+[tabs]
+width = 230.0                # ancho de cada pestaña
+height = 32.0                # alto de la barra de pestañas
+
+[keybindings]                # "" o "none" dejan la acción sin atajo
+new_tab = "ctrl+shift+t"
+close_tab = "ctrl+shift+w"
+new_window = "ctrl+shift+n"
+detach_tab = "ctrl+shift+d"
+next_tab = "ctrl+tab"
+previous_tab = "ctrl+shift+tab"
+copy = "ctrl+shift+c"
+paste = "ctrl+shift+v"
+toggle_sidebar = "ctrl+shift+b"
+open_settings = "ctrl+comma"
+scroll_page_up = "shift+pageup"
+scroll_page_down = "shift+pagedown"
 
 [colors]
 foreground = "#d8dee9"

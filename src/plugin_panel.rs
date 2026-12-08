@@ -417,7 +417,7 @@ fn toggler_style(status: toggler::Status, palette: Palette) -> toggler::Style {
     }
 }
 
-fn flat_button(status: button::Status, palette: Palette) -> button::Style {
+pub fn flat_button(status: button::Status, palette: Palette) -> button::Style {
     let background = match status {
         button::Status::Hovered | button::Status::Pressed => {
             Some(Background::Color(color(palette.hover)))

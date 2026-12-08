@@ -34,7 +34,11 @@ fn with(f: impl FnOnce(&mut Stats)) {
     if s.since.elapsed() >= Duration::from_secs(1) {
         let rss = std::fs::read_to_string("/proc/self/status")
             .ok()
-            .and_then(|st| st.lines().find(|l| l.starts_with("VmRSS")).map(str::to_owned))
+            .and_then(|st| {
+                st.lines()
+                    .find(|l| l.starts_with("VmRSS"))
+                    .map(str::to_owned)
+            })
             .unwrap_or_default();
         let ticks = std::fs::read_to_string("/proc/thread-self/stat")
             .ok()

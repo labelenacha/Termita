@@ -23,13 +23,16 @@ use crate::file_tree::{FileTree, TreeOptions};
 use crate::fonts;
 use crate::history::History;
 use crate::input;
+use crate::keybindings::{Action, KeyCombo, Keymap};
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::session::{
     FISH_INTEGRATION, Session, SessionEvent, SessionId, SessionOptions, TerminalSize,
 };
+use crate::settings::{Setting, Settings};
+use crate::settings_panel::{self, SettingsContent, SettingsTab};
 use crate::sidebar::{self, SidebarContent, SidebarTab};
-use crate::tab_bar::{self, MenuItem, TabLabel};
+use crate::tab_bar::{self, MenuItem, TabLabel, TabSize};
 use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
 use crate::themes::{self, ThemeEntry, ThemeId};
 use crate::workspace::Workspace;
@@ -48,6 +51,10 @@ pub struct Termita {
     fonts: Vec<String>,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
+    /// Cambios del menú de configuración (encima de `config.toml`).
+    settings: Settings,
+    /// Atajos efectivos (fábrica ← `config.toml` ← menú).
+    keymap: Keymap,
     /// Historial de comandos; `None` con el plugin desactivado.
     history: Option<History>,
     /// Medidas de la celda con la fuente efectiva: la elegida en el plugin
@@ -96,6 +103,12 @@ struct WindowState {
     plugin_panel: bool,
     /// Pestaña elegida del panel derecho.
     plugin_panel_tab: PanelTab,
+    /// ¿Está abierto el panel derecho de configuración?
+    settings_panel: bool,
+    /// Pestaña elegida del panel de configuración.
+    settings_tab: SettingsTab,
+    /// Acción cuyo nuevo atajo se espera (la próxima tecla pulsada).
+    capturing: Option<Action>,
 }
 
 impl WindowState {
@@ -114,6 +127,9 @@ impl WindowState {
             app_menu: false,
             plugin_panel: false,
             plugin_panel_tab: PanelTab::Plugins,
+            settings_panel: false,
+            settings_tab: SettingsTab::Appearance,
+            capturing: None,
         }
     }
 
@@ -124,6 +140,13 @@ impl WindowState {
                 p.x < 0.0 || p.y < 0.0 || p.x > self.size.width || p.y > self.size.height
             })
     }
+}
+
+/// Paneles del lado derecho de una ventana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightPanel {
+    Plugins,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,6 +163,8 @@ pub enum Message {
         key: Key,
         modifiers: Modifiers,
         text: Option<String>,
+        /// La tecla como combinación de atajo, si puede serlo.
+        combo: Option<KeyCombo>,
     },
     Wheel(window::Id, ScrollDelta),
     /// El área del terminal de una sesión cambió de tamaño.
@@ -197,14 +222,34 @@ pub enum Message {
     ApplyTheme(ThemeId),
     /// Cambia la fuente de todas las ventanas; `None` es la predeterminada.
     ApplyFont(Option<String>),
+    /// Abre o cierra el panel de configuración de una ventana.
+    ToggleSettingsPanel(window::Id),
+    /// Cambia la pestaña del panel de configuración.
+    SettingsTabSelected(window::Id, SettingsTab),
+    /// Cambia un ajuste sin guardarlo (mientras se arrastra el deslizador).
+    ChangeSetting(Setting, f32),
+    /// Cambia un ajuste y lo guarda.
+    CommitSetting(Setting, f32),
+    /// Guarda los ajustes en disco (al soltar el deslizador).
+    SaveSettings,
+    /// Vuelve un ajuste al valor de `config.toml`.
+    ResetSetting(Setting),
+    /// Descarta todos los cambios del menú de configuración.
+    ResetAllSettings,
+    /// Espera la próxima tecla de esa ventana como atajo de la acción.
+    CaptureBinding(window::Id, Action),
+    /// Vuelve el atajo de una acción al de `config.toml`.
+    ResetBinding(Action),
 }
 
 impl Termita {
     /// Crea el estado y abre la primera ventana.
     pub fn boot(config: Config) -> (Self, Task<Message>) {
+        let settings = Settings::load();
+        let keymap = settings.keymap(&config);
         let metrics = CellMetrics::measure(
             fonts::font_for(config.font.family.as_deref()),
-            config.font.size,
+            settings.value(Setting::FontSize, &config),
         );
 
         let plugins = PluginStates::load();
@@ -217,6 +262,8 @@ impl Termita {
             themes,
             fonts: fonts::system_monospace_families(),
             plugins,
+            settings,
+            keymap,
             history,
             metrics,
             sessions: HashMap::new(),
@@ -264,7 +311,11 @@ impl Termita {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let kind = match &message {
             Message::Session(_, e) => format!("Session::{e:?}").chars().take(22).collect(),
-            other => format!("{other:?}").split(['(', ' ', '{']).next().unwrap_or("").to_owned(),
+            other => format!("{other:?}")
+                .split(['(', ' ', '{'])
+                .next()
+                .unwrap_or("")
+                .to_owned(),
         };
         let t0 = std::time::Instant::now();
         let task = self.handle(message);
@@ -297,7 +348,8 @@ impl Termita {
                 key,
                 modifiers,
                 text,
-            } => return self.handle_key(window, &key, modifiers, text.as_deref()),
+                combo,
+            } => return self.handle_key(window, &key, modifiers, text.as_deref(), combo),
             Message::Wheel(window, delta) => {
                 let lines = match delta {
                     ScrollDelta::Lines { y, .. } => y * 3.0,
@@ -446,6 +498,7 @@ impl Termita {
                 }
             }
             Message::TreeContextMenu(window, path) => {
+                let bar_height = self.tab_size().height;
                 if let Some(state) = self.windows.get_mut(&window) {
                     if let Some(tree) = state.tree.as_mut() {
                         tree.select(&path);
@@ -457,7 +510,7 @@ impl Termita {
                         .x
                         .min(state.size.width - sidebar::MENU_WIDTH)
                         .max(0.0);
-                    let y = (cursor.y + tab_bar::HEIGHT)
+                    let y = (cursor.y + bar_height)
                         .min(state.size.height - sidebar::MENU_HEIGHT)
                         .max(0.0);
                     state.menu = Some((path, Point::new(x, y)));
@@ -480,21 +533,65 @@ impl Termita {
                     state.app_menu = false;
                 }
                 match item {
-                    MenuItem::Plugins => {
-                        if let Some(state) = self.windows.get_mut(&window) {
-                            state.plugin_panel = true;
-                        }
-                    }
-                    // Las vistas del resto de entradas todavía no existen.
-                    MenuItem::Settings | MenuItem::About => {
+                    MenuItem::Plugins => self.open_right_panel(window, RightPanel::Plugins),
+                    MenuItem::Settings => self.open_right_panel(window, RightPanel::Settings),
+                    // La vista «Acerca de» todavía no existe.
+                    MenuItem::About => {
                         tracing::info!("menú: «{}» aún no está implementado", item.label());
                     }
                 }
             }
             Message::TogglePluginPanel(window) => {
-                if let Some(state) = self.windows.get_mut(&window) {
-                    state.plugin_panel = !state.plugin_panel;
+                if self
+                    .windows
+                    .get(&window)
+                    .is_some_and(|state| state.plugin_panel)
+                {
+                    self.close_right_panel(window);
+                } else {
+                    self.open_right_panel(window, RightPanel::Plugins);
                 }
+            }
+            Message::ToggleSettingsPanel(window) => self.toggle_settings_panel(window),
+            Message::SettingsTabSelected(window, tab) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.settings_tab = tab;
+                    state.capturing = None;
+                }
+            }
+            Message::ChangeSetting(setting, value) => {
+                self.settings.set(setting, value, &self.config);
+                self.apply_settings();
+            }
+            Message::CommitSetting(setting, value) => {
+                self.settings.set(setting, value, &self.config);
+                self.apply_settings();
+                self.save_settings();
+            }
+            Message::SaveSettings => self.save_settings(),
+            Message::ResetSetting(setting) => {
+                self.settings.reset(setting);
+                self.apply_settings();
+                self.save_settings();
+            }
+            Message::ResetAllSettings => {
+                self.settings.reset_all();
+                for state in self.windows.values_mut() {
+                    state.capturing = None;
+                }
+                self.apply_settings();
+                self.save_settings();
+            }
+            Message::CaptureBinding(window, action) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    // Un segundo clic en la misma acción cancela la espera.
+                    state.capturing = (state.capturing != Some(action)).then_some(action);
+                }
+            }
+            Message::ResetBinding(action) => {
+                self.settings.reset_binding(action, &self.config);
+                self.apply_settings();
+                self.save_settings();
             }
             Message::SetPluginEnabled(plugin, enabled) => self.set_plugin_enabled(plugin, enabled),
             Message::PluginPanelTabSelected(window, tab) => {
@@ -592,6 +689,8 @@ impl Termita {
         let has_sidebar = !sidebar_tabs.is_empty();
         let sidebar_open = has_sidebar && state.is_some_and(|state| state.sidebar_open);
         let plugin_panel_open = state.is_some_and(|state| state.plugin_panel);
+        let settings_panel_open = state.is_some_and(|state| state.settings_panel);
+        let tab_size = self.tab_size();
         let app_menu_open = state.is_some_and(|state| state.app_menu);
         let bar = tab_bar::view(
             window,
@@ -599,6 +698,7 @@ impl Termita {
             tabs.active_index(),
             has_sidebar.then_some(sidebar_open),
             app_menu_open,
+            tab_size,
             &self.colors,
         );
 
@@ -621,7 +721,7 @@ impl Termita {
         let terminal = container(terminal)
             .width(Fill)
             .height(Fill)
-            .padding(self.config.window.padding)
+            .padding(self.settings.value(Setting::Padding, &self.config))
             .style(move |_theme| container::Style {
                 background: Some(background.into()),
                 ..container::Style::default()
@@ -670,6 +770,19 @@ impl Termita {
                 &self.colors,
             ));
         }
+        if settings_panel_open && let Some(state) = state {
+            body = body.push(settings_panel::view(
+                window,
+                SettingsContent {
+                    tab: state.settings_tab,
+                    settings: &self.settings,
+                    config: &self.config,
+                    keymap: &self.keymap,
+                    capturing: state.capturing,
+                },
+                &self.colors,
+            ));
+        }
 
         let content = column![bar, body];
         let menu: Option<(Element<'_, Message>, Point)> = match state {
@@ -678,7 +791,7 @@ impl Termita {
                 let x = (state.size.width - tab_bar::MENU_WIDTH - tab_bar::BAR_PADDING).max(0.0);
                 Some((
                     tab_bar::app_menu(window, &self.colors),
-                    Point::new(x, tab_bar::HEIGHT),
+                    Point::new(x, tab_size.height),
                 ))
             }
             Some(state) => state.menu.as_ref().map(|(path, position)| {
@@ -704,11 +817,13 @@ impl Termita {
         let input = iced::event::listen_with(|event, status, window| match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                physical_key,
                 modifiers,
                 text,
                 ..
             }) => Some(Message::KeyPressed {
                 window,
+                combo: KeyCombo::from_key(&key, physical_key, modifiers),
                 key,
                 modifiers,
                 text: text.map(|t| t.to_string()),
@@ -773,50 +888,32 @@ impl Termita {
         key: &Key,
         modifiers: Modifiers,
         text: Option<&str>,
+        combo: Option<KeyCombo>,
     ) -> Task<Message> {
-        if let Some(state) = self.windows.get_mut(&window)
-            && (state.menu.is_some() || state.app_menu)
-        {
+        if let Some(state) = self.windows.get_mut(&window) {
             // Con un menú abierto, Escape lo cierra.
-            if key.as_ref() == Key::Named(Named::Escape) {
+            if (state.menu.is_some() || state.app_menu) && key.as_ref() == Key::Named(Named::Escape)
+            {
                 state.menu = None;
                 state.app_menu = false;
                 return Task::none();
             }
+            // El panel de configuración espera un atajo nuevo: la tecla no
+            // llega al terminal.
+            if let Some(action) = state.capturing {
+                return self.capture_binding(window, action, key, modifiers, combo);
+            }
         }
 
-        let ctrl_shift = modifiers.control() && modifiers.shift();
-        let active = self.workspace.active_tab(window);
+        if let Some(action) = combo
+            .as_ref()
+            .and_then(|combo| self.keymap.action_for(combo))
+        {
+            return self.run_action(window, action);
+        }
 
+        // Atajos fijos (no reasignables).
         match key.as_ref() {
-            Key::Character(c) if ctrl_shift => {
-                let task = match c.to_ascii_lowercase().as_str() {
-                    "t" => {
-                        self.new_tab(window);
-                        Some(Task::none())
-                    }
-                    "w" => Some(active.map_or_else(Task::none, |id| self.close_tab(id))),
-                    "n" => Some(self.update(Message::NewWindow(window))),
-                    "d" => Some(active.map_or_else(Task::none, |id| self.detach(id))),
-                    "v" => Some(active.map_or_else(Task::none, |id| {
-                        iced::clipboard::read().map(move |text| Message::Paste(id, text))
-                    })),
-                    "c" => Some(self.copy_selection(active)),
-                    "b" => {
-                        self.toggle_sidebar(window);
-                        Some(Task::none())
-                    }
-                    _ => None,
-                };
-                if let Some(task) = task {
-                    return task;
-                }
-            }
-            Key::Named(Named::Tab) if modifiers.control() => {
-                self.workspace
-                    .cycle(window, if modifiers.shift() { -1 } else { 1 });
-                return Task::none();
-            }
             Key::Named(Named::PageDown) if modifiers.control() => {
                 self.workspace.cycle(window, 1);
                 return Task::none();
@@ -837,23 +934,85 @@ impl Termita {
         let Some(tab) = self.active_tab(window) else {
             return Task::none();
         };
-        let page = tab.session.size().lines as i32;
-        match key.as_ref() {
-            Key::Named(Named::PageUp) if modifiers.shift() => tab.session.scroll(page),
-            Key::Named(Named::PageDown) if modifiers.shift() => tab.session.scroll(-page),
-            _ => {
-                let app_cursor = tab
-                    .session
-                    .term()
-                    .lock()
-                    .mode()
-                    .contains(TermMode::APP_CURSOR);
-                if let Some(bytes) = input::key_to_bytes(key, modifiers, text, app_cursor) {
-                    // Escribir descarta la selección, como en la mayoría de terminales.
-                    tab.session.clear_selection();
-                    tab.session.write(bytes);
+        let app_cursor = tab
+            .session
+            .term()
+            .lock()
+            .mode()
+            .contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = input::key_to_bytes(key, modifiers, text, app_cursor) {
+            // Escribir descarta la selección, como en la mayoría de terminales.
+            tab.session.clear_selection();
+            tab.session.write(bytes);
+        }
+        Task::none()
+    }
+
+    /// Ejecuta la acción de un atajo en una ventana.
+    fn run_action(&mut self, window: window::Id, action: Action) -> Task<Message> {
+        let active = self.workspace.active_tab(window);
+        match action {
+            Action::NewTab => self.new_tab(window),
+            Action::CloseTab => return active.map_or_else(Task::none, |id| self.close_tab(id)),
+            Action::NewWindow => return self.handle(Message::NewWindow(window)),
+            Action::DetachTab => return active.map_or_else(Task::none, |id| self.detach(id)),
+            Action::NextTab => self.workspace.cycle(window, 1),
+            Action::PreviousTab => self.workspace.cycle(window, -1),
+            Action::Copy => return self.copy_selection(active),
+            Action::Paste => {
+                return active.map_or_else(Task::none, |id| {
+                    iced::clipboard::read().map(move |text| Message::Paste(id, text))
+                });
+            }
+            Action::ToggleSidebar => self.toggle_sidebar(window),
+            Action::OpenSettings => self.toggle_settings_panel(window),
+            Action::ScrollPageUp | Action::ScrollPageDown => {
+                if let Some(tab) = self.active_tab(window) {
+                    let page = tab.session.size().lines as i32;
+                    let lines = if action == Action::ScrollPageUp {
+                        page
+                    } else {
+                        -page
+                    };
+                    tab.session.scroll(lines);
                 }
             }
+        }
+        Task::none()
+    }
+
+    /// Tecla pulsada mientras el panel de configuración espera un atajo:
+    /// Escape cancela, Retroceso deja la acción sin atajo y cualquier otra
+    /// combinación se asigna (los modificadores sueltos se ignoran).
+    fn capture_binding(
+        &mut self,
+        window: window::Id,
+        action: Action,
+        key: &Key,
+        modifiers: Modifiers,
+        combo: Option<KeyCombo>,
+    ) -> Task<Message> {
+        let plain = modifiers.is_empty();
+        let done = match key.as_ref() {
+            Key::Named(Named::Escape) if plain => true,
+            Key::Named(Named::Backspace) if plain => {
+                self.settings.unbind(action);
+                true
+            }
+            _ => match combo {
+                Some(combo) => {
+                    self.settings.bind(action, &combo, &self.config);
+                    true
+                }
+                None => false,
+            },
+        };
+        if done {
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.capturing = None;
+            }
+            self.apply_settings();
+            self.save_settings();
         }
         Task::none()
     }
@@ -888,6 +1047,56 @@ impl Termita {
         state.menu = None;
         state.app_menu = false;
         // El árbol, si hace falta, lo crea `sync_trees` tras este mensaje.
+    }
+
+    /// Abre un panel derecho; solo hay uno abierto a la vez.
+    fn open_right_panel(&mut self, window: window::Id, panel: RightPanel) {
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.plugin_panel = panel == RightPanel::Plugins;
+            state.settings_panel = panel == RightPanel::Settings;
+            state.capturing = None;
+        }
+    }
+
+    fn close_right_panel(&mut self, window: window::Id) {
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.plugin_panel = false;
+            state.settings_panel = false;
+            state.capturing = None;
+        }
+    }
+
+    fn toggle_settings_panel(&mut self, window: window::Id) {
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|state| state.settings_panel)
+        {
+            self.close_right_panel(window);
+        } else {
+            self.open_right_panel(window, RightPanel::Settings);
+        }
+    }
+
+    /// Aplica los ajustes del menú a todas las ventanas: atajos y medidas de
+    /// la celda. El padding y el tamaño de las pestañas se leen al dibujar;
+    /// cada terminal nota el cambio de tamaño y recalcula filas y columnas.
+    fn apply_settings(&mut self) {
+        self.keymap = self.settings.keymap(&self.config);
+        self.apply_font();
+    }
+
+    fn save_settings(&self) {
+        if let Err(err) = self.settings.save() {
+            tracing::warn!("no se pudieron guardar los ajustes: {err:#}");
+        }
+    }
+
+    fn tab_size(&self) -> TabSize {
+        TabSize {
+            width: self.settings.value(Setting::TabWidth, &self.config),
+            height: self.settings.value(Setting::TabHeight, &self.config),
+        }
     }
 
     /// Hace que el árbol de cada panel abierto siga al directorio de trabajo
@@ -1000,7 +1209,8 @@ impl Termita {
             );
         }
         let family = self.chosen_font().or(self.config.font.family.as_deref());
-        self.metrics = CellMetrics::measure(fonts::font_for(family), self.config.font.size);
+        let size = self.settings.value(Setting::FontSize, &self.config);
+        self.metrics = CellMetrics::measure(fonts::font_for(family), size);
     }
 
     /// Aplica el tema guardado si existe y es válido. Devuelve si se aplicó.
@@ -1154,10 +1364,10 @@ impl Termita {
     }
 
     fn estimate_terminal_size(&self, window_size: Size) -> TerminalSize {
-        let padding = self.config.window.padding * 2.0;
+        let padding = self.settings.value(Setting::Padding, &self.config) * 2.0;
         TerminalSize::from_pixels(
             window_size.width - padding,
-            window_size.height - padding - tab_bar::HEIGHT,
+            window_size.height - padding - self.tab_size().height,
             self.metrics.width,
             self.metrics.height,
         )

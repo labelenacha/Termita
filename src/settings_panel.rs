@@ -1,0 +1,363 @@
+//! Panel lateral derecho de configuración.
+//!
+//! Se abre desde «Configuración» del menú de Termita. Tiene dos pestañas:
+//! «Apariencia» (tamaño de la fuente, padding y tamaño de las pestañas, con un
+//! deslizador y botones `−`/`+`) y «Atajos» (la combinación de cada acción;
+//! un clic en ella espera la nueva). Los cambios se aplican al momento en
+//! todas las ventanas; la app los guarda en `settings.toml`.
+
+use iced::widget::text::Shaping;
+use iced::widget::{Space, button, column, container, row, scrollable, slider, text};
+use iced::{Alignment, Background, Border, Element, Fill, Length, window};
+
+use crate::app::Message;
+use crate::config::{ColorScheme, Config};
+use crate::keybindings::{Action, Keymap};
+use crate::plugin_panel::flat_button;
+use crate::settings::{Setting, Settings};
+use crate::sidebar::{Palette, row_style};
+use crate::terminal_view::color;
+
+/// Ancho del panel en píxeles lógicos.
+pub const WIDTH: f32 = 320.0;
+const FONT_SIZE: f32 = 13.0;
+const HEADER_HEIGHT: f32 = 30.0;
+
+/// Pestañas del panel de configuración.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Appearance,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 2] = [SettingsTab::Appearance, SettingsTab::Shortcuts];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "APARIENCIA",
+            SettingsTab::Shortcuts => "ATAJOS",
+        }
+    }
+}
+
+/// Lo que muestra el panel.
+pub struct SettingsContent<'a> {
+    pub tab: SettingsTab,
+    pub settings: &'a Settings,
+    pub config: &'a Config,
+    pub keymap: &'a Keymap,
+    /// Acción cuyo atajo se está esperando en esta ventana.
+    pub capturing: Option<Action>,
+}
+
+pub fn view<'a>(
+    window: window::Id,
+    content: SettingsContent<'a>,
+    scheme: &ColorScheme,
+) -> Element<'a, Message> {
+    let palette = Palette::from_scheme(scheme);
+
+    let tabs = SettingsTab::ALL
+        .into_iter()
+        .map(|tab| tab_button(window, tab, tab == content.tab, palette));
+    let close = button(
+        text("×")
+            .size(FONT_SIZE + 2.0)
+            .shaping(Shaping::Advanced)
+            .color(color(palette.dim_text)),
+    )
+    .padding([0, 7])
+    .on_press(Message::ToggleSettingsPanel(window))
+    .style(move |_theme, status| flat_button(status, palette));
+    let header = container(
+        row![]
+            .extend(tabs)
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .push(Space::new().width(Fill))
+            .push(close),
+    )
+    .padding(iced::Padding::new(0.0).left(6).right(6))
+    .height(HEADER_HEIGHT)
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> = match content.tab {
+        SettingsTab::Appearance => {
+            let cards = Setting::ALL
+                .into_iter()
+                .map(|setting| setting_card(setting, content.settings, content.config, palette));
+            column![].extend(cards).spacing(6).padding([0, 8]).into()
+        }
+        SettingsTab::Shortcuts => shortcuts(window, &content, palette),
+    };
+
+    let reset_all = container(
+        button(
+            text("Restablecer todo")
+                .size(FONT_SIZE - 1.0)
+                .color(color(palette.dim_text)),
+        )
+        .padding([4, 10])
+        .on_press(Message::ResetAllSettings)
+        .style(move |_theme, status| flat_button(status, palette)),
+    )
+    .width(Fill)
+    .padding(8)
+    .align_x(Alignment::End);
+
+    container(column![
+        header,
+        scrollable(body).width(Fill).height(Fill),
+        reset_all
+    ])
+    .width(Length::Fixed(WIDTH))
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(color(palette.background))),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn tab_button<'a>(
+    window: window::Id,
+    tab: SettingsTab,
+    active: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let label = text(tab.label())
+        .size(FONT_SIZE - 2.0)
+        .color(color(if active {
+            palette.text
+        } else {
+            palette.dim_text
+        }))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        });
+    button(label)
+        .padding([3, 7])
+        .on_press(Message::SettingsTabSelected(window, tab))
+        .style(move |_theme, status| row_style(status, active, palette))
+        .into()
+}
+
+/// Botón `↺` que vuelve al valor de `config.toml`.
+fn reset_button<'a>(on_press: Message, palette: Palette) -> Element<'a, Message> {
+    button(
+        text("↺")
+            .size(FONT_SIZE)
+            .shaping(Shaping::Advanced)
+            .color(color(palette.dim_text)),
+    )
+    .padding([0, 6])
+    .on_press(on_press)
+    .style(move |_theme, status| flat_button(status, palette))
+    .into()
+}
+
+fn small_button<'a>(
+    label: &'static str,
+    on_press: Message,
+    palette: Palette,
+) -> Element<'a, Message> {
+    button(
+        text(label)
+            .size(FONT_SIZE + 1.0)
+            .shaping(Shaping::Advanced)
+            .color(color(palette.text)),
+    )
+    .padding([0, 8])
+    .on_press(on_press)
+    .style(move |_theme, status| flat_button(status, palette))
+    .into()
+}
+
+fn setting_card<'a>(
+    setting: Setting,
+    settings: &Settings,
+    config: &Config,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let value = settings.value(setting, config);
+    let (min, max, step) = setting.range();
+
+    let mut title = row![
+        text(setting.label())
+            .size(FONT_SIZE)
+            .color(color(palette.text))
+            .width(Fill),
+        text(format!("{value:.0} px"))
+            .size(FONT_SIZE - 1.0)
+            .color(color(palette.dim_text)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if settings.is_changed(setting) {
+        title = title.push(reset_button(Message::ResetSetting(setting), palette));
+    }
+
+    let control = row![
+        small_button("−", Message::CommitSetting(setting, value - step), palette),
+        slider(min..=max, value, move |v| Message::ChangeSetting(
+            setting, v
+        ))
+        .step(step)
+        .on_release(Message::SaveSettings)
+        .style(move |_theme, status| slider_style(status, palette)),
+        small_button("+", Message::CommitSetting(setting, value + step), palette),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let origin = if settings.is_changed(setting) {
+        format!("config.toml: {:.0} px", setting.base(config))
+    } else {
+        "valor de config.toml".to_owned()
+    };
+
+    card(
+        column![
+            title,
+            control,
+            text(origin)
+                .size(FONT_SIZE - 2.0)
+                .color(color(palette.dim_text))
+        ]
+        .spacing(6)
+        .into(),
+        palette,
+    )
+}
+
+fn shortcuts<'a>(
+    window: window::Id,
+    content: &SettingsContent<'a>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let hint = text(
+        "Clic en un atajo y pulsa la nueva combinación. \
+         Escape cancela; Retroceso deja la acción sin atajo.",
+    )
+    .size(FONT_SIZE - 2.0)
+    .color(color(palette.dim_text));
+
+    let rows = Action::ALL.into_iter().map(|action| {
+        let capturing = content.capturing == Some(action);
+        let label = if capturing {
+            "Pulsa una tecla…".to_owned()
+        } else {
+            content
+                .keymap
+                .combo(action)
+                .map_or_else(|| "—".to_owned(), ToString::to_string)
+        };
+        let combo = button(
+            text(label)
+                .size(FONT_SIZE - 1.0)
+                .shaping(Shaping::Advanced)
+                .color(color(if capturing {
+                    palette.accent
+                } else {
+                    palette.text
+                })),
+        )
+        .padding([3, 8])
+        .on_press(Message::CaptureBinding(window, action))
+        .style(move |_theme, status| key_style(status, capturing, palette));
+
+        let mut line = row![
+            text(action.label())
+                .size(FONT_SIZE - 1.0)
+                .color(color(palette.text))
+                .width(Fill),
+            combo,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        line = if content.settings.is_binding_changed(action) {
+            line.push(reset_button(Message::ResetBinding(action), palette))
+        } else {
+            // Mismo hueco que el botón, para que las combinaciones se alineen.
+            line.push(Space::new().width(26))
+        };
+        container(line).padding([3, 4]).into()
+    });
+
+    column![container(hint).padding([2, 4])]
+        .extend(rows)
+        .spacing(2)
+        .padding([0, 8])
+        .into()
+}
+
+fn card<'a>(content: Element<'a, Message>, palette: Palette) -> Element<'a, Message> {
+    let surface = palette.background.mix(palette.text, 0.05);
+    container(content)
+        .width(Fill)
+        .padding([8, 10])
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(surface))),
+            border: Border {
+                color: color(palette.text.mix(palette.background, 0.88)),
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Combinación con aspecto de tecla; resaltada mientras espera una nueva.
+fn key_style(status: button::Status, capturing: bool, palette: Palette) -> button::Style {
+    let surface = palette.background.mix(palette.text, 0.08);
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => surface.mix(palette.text, 0.08),
+        button::Status::Active | button::Status::Disabled => surface,
+    };
+    button::Style {
+        background: Some(Background::Color(color(background))),
+        border: Border {
+            color: color(if capturing {
+                palette.accent
+            } else {
+                palette.text.mix(palette.background, 0.8)
+            }),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+fn slider_style(status: slider::Status, palette: Palette) -> slider::Style {
+    let handle = match status {
+        slider::Status::Active => palette.text,
+        slider::Status::Hovered | slider::Status::Dragged => palette.text.mix(palette.accent, 0.3),
+    };
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                Background::Color(color(palette.accent)),
+                Background::Color(color(palette.text.mix(palette.background, 0.75))),
+            ),
+            width: 4.0,
+            border: Border {
+                radius: 2.0.into(),
+                ..Border::default()
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: 7.0 },
+            background: Background::Color(color(handle)),
+            border_width: 0.0,
+            border_color: iced::Color::TRANSPARENT,
+        },
+    }
+}
