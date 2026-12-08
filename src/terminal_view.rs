@@ -373,6 +373,15 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let t0 = Instant::now();
+        let geometry = self.draw_inner(renderer, bounds);
+        crate::perf::draw(t0.elapsed());
+        geometry
+    }
+}
+
+impl<Message> TerminalView<'_, Message> {
+    fn draw_inner(&self, renderer: &Renderer, bounds: Rectangle) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let metrics = self.metrics;
         let cell = Size::new(metrics.width, metrics.height);

@@ -7,6 +7,7 @@ mod file_tree;
 mod fonts;
 mod history;
 mod input;
+mod perf;
 mod plugin_panel;
 mod plugins;
 mod session;

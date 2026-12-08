@@ -262,8 +262,14 @@ impl Termita {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let kind = match &message {
+            Message::Session(_, e) => format!("Session::{e:?}").chars().take(22).collect(),
+            other => format!("{other:?}").split(['(', ' ', '{']).next().unwrap_or("").to_owned(),
+        };
+        let t0 = std::time::Instant::now();
         let task = self.handle(message);
         self.sync_trees();
+        crate::perf::message(kind, t0.elapsed());
         task
     }
 
@@ -555,6 +561,13 @@ impl Termita {
     }
 
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        let t0 = std::time::Instant::now();
+        let element = self.view_inner(window);
+        crate::perf::view(t0.elapsed());
+        element
+    }
+
+    fn view_inner(&self, window: window::Id) -> Element<'_, Message> {
         let background = terminal_view::color(self.colors.background);
 
         let Some(tabs) = self.workspace.window(window) else {
