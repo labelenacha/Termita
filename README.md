@@ -68,7 +68,8 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 ### Hito 8 — Bloques de comandos
 - [x] Agrupar cada comando con su salida en un bloque (fish marca el prompt y la orden con un hipervínculo OSC 8 que vive en el propio grid).
 - [x] Saltar entre bloques (`Ctrl+Shift+↑/↓`), copiar la salida de un bloque (`Ctrl+Shift+O`) y ver su código de salida y duración (barra verde/roja y etiqueta a la derecha de la orden).
-- [ ] Seleccionar un bloque con el ratón y menú contextual del bloque.
+- [x] Seleccionar un bloque con un clic (sin arrastrar; otro clic lo suelta).
+- [ ] Menú contextual del bloque.
 
 ### Hito 9 — Historial de comandos
 - [ ] Guardar los comandos ejecutados (con directorio, código de salida y fecha). *Ya se guardan comando, fecha y código de salida (plugin del Hito 5); falta el directorio.*

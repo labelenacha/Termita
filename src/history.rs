@@ -131,6 +131,10 @@ impl History {
         self.entries.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn time_zone(&self) -> &TimeZone {
         &self.time_zone
     }

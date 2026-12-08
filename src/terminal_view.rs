@@ -82,8 +82,9 @@ pub enum SelectionEvent {
     Start(ViewportCell, SelectionKind),
     /// El puntero se movió con el botón pulsado.
     Update(ViewportCell),
-    /// Botón soltado.
-    Finish,
+    /// Botón soltado. `click` es la celda si fue un clic simple sin
+    /// arrastrar (selecciona el bloque de comandos de esa fila).
+    Finish { click: Option<ViewportCell> },
 }
 
 /// Tiempo máximo entre clics para contarlos como doble o triple clic.
@@ -98,6 +99,8 @@ pub struct ViewState {
     selecting: bool,
     /// Última celda notificada durante el arrastre, para no repetir mensajes.
     drag_cell: Option<ViewportCell>,
+    /// Celda del último clic simple, mientras el puntero no salga de ella.
+    single_click: Option<ViewportCell>,
     /// Último clic: momento, celda y número de clics seguidos.
     last_click: Option<(Instant, (usize, usize), u8)>,
     /// Modificadores pulsados (Shift salta el reporte de ratón para poder
@@ -331,6 +334,7 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
                 };
                 state.selecting = true;
                 state.drag_cell = Some(cell);
+                state.single_click = (kind == SelectionKind::Simple).then_some(cell);
                 Some(select(SelectionEvent::Start(cell, kind)))
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.selecting => {
@@ -341,12 +345,14 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
                     return None;
                 }
                 state.drag_cell = Some(cell);
+                state.single_click = None;
                 Some(select(SelectionEvent::Update(cell)))
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.selecting => {
                 state.selecting = false;
                 state.drag_cell = None;
-                Some(select(SelectionEvent::Finish))
+                let click = state.single_click.take();
+                Some(select(SelectionEvent::Finish { click }))
             }
             _ => None,
         }

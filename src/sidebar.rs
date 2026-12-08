@@ -34,8 +34,10 @@ const HEADER_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 14.0;
 /// Ancho reservado para el triángulo de las carpetas.
 const CHEVRON_WIDTH: f32 = 14.0;
-/// Entradas del historial que se dibujan (las más recientes).
+/// Entradas del historial que se pueden recorrer (las más recientes).
 const HISTORY_ROWS: usize = 300;
+/// Filas de más que se dibujan por encima y por debajo de las visibles.
+const HISTORY_OVERSCAN: usize = 2;
 /// Ancho del menú contextual.
 pub const MENU_WIDTH: f32 = 210.0;
 /// Alto aproximado del menú contextual (para que no se salga de la ventana).
@@ -112,6 +114,10 @@ pub struct SidebarContent<'a> {
     /// Resultado de la última exportación del historial en esta ventana:
     /// archivo creado o mensaje de error.
     pub history_export: Option<&'a Result<PathBuf, String>>,
+    /// Desplazamiento vertical de la lista del historial y alto disponible,
+    /// para dibujar solo las filas visibles.
+    pub history_scroll: f32,
+    pub history_height: f32,
 }
 
 pub fn view<'a>(
@@ -128,6 +134,8 @@ pub fn view<'a>(
         tree,
         history,
         history_export,
+        history_scroll,
+        history_height,
     } = content;
 
     let tab_buttons = tabs
@@ -150,7 +158,14 @@ pub fn view<'a>(
 
     let body = match active {
         SidebarTab::Folders => folders_body(window, tree, palette),
-        SidebarTab::History => history_body(window, history, history_export, scheme, palette),
+        SidebarTab::History => history_body(
+            window,
+            history,
+            history_export,
+            (history_scroll, history_height),
+            scheme,
+            palette,
+        ),
     };
 
     let panel = container(column![header, body])
@@ -299,6 +314,7 @@ fn history_body<'a>(
     window: window::Id,
     history: Option<&'a History>,
     export: Option<&'a Result<PathBuf, String>>,
+    (scroll, height): (f32, f32),
     scheme: &ColorScheme,
     palette: Palette,
 ) -> Element<'a, Message> {
@@ -308,13 +324,29 @@ fn history_body<'a>(
     let ok = scheme.normal[2];
     let failed = scheme.normal[1];
     let tz = history.time_zone();
+    // Con cientos de entradas, crear y dibujar todas las filas en cada
+    // fotograma satura el hilo de la interfaz (sobre todo con el render por
+    // software). Solo se crean las visibles; dos espaciadores mantienen el
+    // alto total para que la barra de desplazamiento sea la real.
+    let total = history.len().min(HISTORY_ROWS);
+    let row_height = history_row_height(palette);
+    let visible = visible_rows(total, row_height, scroll, height);
     let rows = history
         .newest_first()
-        .take(HISTORY_ROWS)
-        .map(|entry| history_row(window, entry, tz, ok, failed, palette));
-    let list = scrollable(column![].extend(rows).padding([0, 4]))
-        .width(Fill)
-        .height(Fill);
+        .skip(visible.start)
+        .take(visible.len())
+        .map(|entry| history_row(window, entry, tz, ok, failed, row_height, palette));
+    let list = scrollable(
+        column![
+            Space::new().height(visible.start as f32 * row_height),
+            column![].extend(rows),
+            Space::new().height((total - visible.end) as f32 * row_height),
+        ]
+        .padding([0, 4]),
+    )
+    .on_scroll(move |viewport| Message::HistoryScrolled(window, viewport.absolute_offset().y))
+    .width(Fill)
+    .height(Fill);
     match export {
         Some(result) => {
             let (message, message_color) = match result {
@@ -333,6 +365,30 @@ fn history_body<'a>(
     }
 }
 
+/// Margen vertical de cada fila del historial.
+const HISTORY_ROW_PADDING: f32 = 3.0;
+
+/// Alto fijo de una fila del historial: dos líneas de texto (comando y
+/// fecha) con el alto de línea por defecto de `iced` (1,3) más el margen.
+fn history_row_height(palette: Palette) -> f32 {
+    let line = |size: f32| size * 1.3;
+    (line(palette.text_size) + line(palette.text_size - 2.0) + 2.0 * HISTORY_ROW_PADDING).ceil()
+}
+
+/// Filas de una lista de `total` filas de alto `row_height` que se ven con
+/// la lista desplazada `scroll` píxeles en un hueco de `height` píxeles,
+/// más [`HISTORY_OVERSCAN`] por cada lado.
+fn visible_rows(total: usize, row_height: f32, scroll: f32, height: f32) -> std::ops::Range<usize> {
+    if row_height <= 0.0 {
+        return 0..total;
+    }
+    let first = (scroll.max(0.0) / row_height).floor() as usize;
+    let shown = (height.max(0.0) / row_height).ceil() as usize + 1;
+    let start = first.saturating_sub(HISTORY_OVERSCAN).min(total);
+    let end = (first + shown + HISTORY_OVERSCAN).min(total);
+    start..end
+}
+
 /// Una entrada del historial: resultado, comando y, debajo, fecha y hora.
 /// Se resalta al pasar el ratón; un clic escribe el comando en el terminal.
 fn history_row<'a>(
@@ -341,6 +397,7 @@ fn history_row<'a>(
     tz: &TimeZone,
     ok: Rgb,
     failed: Rgb,
+    height: f32,
     palette: Palette,
 ) -> Element<'a, Message> {
     let (mark, mark_color) = if entry.succeeded() {
@@ -375,7 +432,8 @@ fn history_row<'a>(
     .align_y(Alignment::Start);
     button(content)
         .width(Fill)
-        .padding([3, 8])
+        .height(height)
+        .padding([HISTORY_ROW_PADDING, 8.0])
         .on_press(Message::InsertCommand(window, entry.command.clone()))
         .style(move |_theme, status| row_style(status, false, palette))
         .into()
@@ -673,4 +731,33 @@ pub fn toggle_button<'a>(
         .on_press(Message::ToggleSidebar(window))
         .style(move |_theme, status| row_style(status, false, palette))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_rows_at_the_top() {
+        // 10 filas de 20 px caben en 200 px, más una parcial y el margen.
+        assert_eq!(visible_rows(300, 20.0, 0.0, 200.0), 0..13);
+    }
+
+    #[test]
+    fn visible_rows_scrolled() {
+        // Desplazado 1000 px: la primera visible es la 50.
+        assert_eq!(visible_rows(300, 20.0, 1000.0, 200.0), 48..63);
+    }
+
+    #[test]
+    fn visible_rows_clamped_to_total() {
+        assert_eq!(visible_rows(5, 20.0, 0.0, 1000.0), 0..5);
+        assert_eq!(visible_rows(5, 20.0, 5000.0, 200.0), 5..5);
+        assert_eq!(visible_rows(0, 20.0, 0.0, 200.0), 0..0);
+    }
+
+    #[test]
+    fn visible_rows_ignores_negative_scroll() {
+        assert_eq!(visible_rows(300, 20.0, -50.0, 40.0), 0..5);
+    }
 }

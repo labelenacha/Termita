@@ -439,6 +439,33 @@ impl Session {
         }
     }
 
+    /// Clic en la fila visible `row`: da el foco a su bloque si ya terminó, o
+    /// lo quita si ese bloque ya lo tenía o la fila no es de un bloque
+    /// terminado (el prompt actual, el comando en curso). No desplaza la vista.
+    pub fn click_block(&self, row: usize) {
+        let term = self.term.lock();
+        let line = viewport_to_grid(
+            &term,
+            ViewportCell {
+                column: 0,
+                row,
+                side: Side::Left,
+            },
+        )
+        .line
+        .0;
+        let blocks = self.blocks_in(&term);
+        let clicked = blocks::at(&blocks, line)
+            .filter(|b| b.finished.is_some())
+            .map(|b| b.id);
+        let focused = if clicked == self.focused_block() {
+            None
+        } else {
+            clicked
+        };
+        self.set_focused_block(focused);
+    }
+
     /// Texto de la salida del bloque con el foco o, sin foco, del último
     /// bloque terminado. Sin las líneas vacías del final.
     pub fn block_output(&self) -> Option<String> {
@@ -791,6 +818,16 @@ mod tests {
         assert_eq!(session.block_output().as_deref(), Some("uno\ndos"));
         session.jump_to_block(true);
         session.jump_to_block(true);
+        assert_eq!(session.focused_block(), None);
+
+        // Clic en la salida del primero: lo selecciona; otro clic lo suelta.
+        // En el prompt actual no selecciona nada.
+        let row = (blocks[0].command_end + 1) as usize;
+        session.click_block(row);
+        assert_eq!(session.focused_block(), Some(blocks[0].id));
+        session.click_block(row);
+        assert_eq!(session.focused_block(), None);
+        session.click_block(blocks[2].start as usize);
         assert_eq!(session.focused_block(), None);
     }
 

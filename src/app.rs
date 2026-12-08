@@ -91,6 +91,8 @@ struct WindowState {
     /// Resultado de la última exportación del historial (se muestra en el
     /// panel hasta cambiar de pestaña del panel).
     history_export: Option<Result<PathBuf, String>>,
+    /// Desplazamiento vertical de la lista del historial del panel lateral.
+    history_scroll: f32,
     /// Árbol de carpetas del panel. Se crea al abrirlo por primera vez.
     tree: Option<FileTree>,
     /// Última posición del puntero sobre el panel lateral.
@@ -121,6 +123,7 @@ impl WindowState {
             sidebar_open: false,
             sidebar_tab: SidebarTab::Folders,
             history_export: None,
+            history_scroll: 0.0,
             tree: None,
             sidebar_cursor: Point::ORIGIN,
             menu: None,
@@ -208,6 +211,8 @@ pub enum Message {
     InsertCommand(window::Id, String),
     /// Exporta el historial a un archivo (botón del disquete).
     ExportHistory(window::Id),
+    /// Se desplazó la lista del historial (desplazamiento vertical en px).
+    HistoryScrolled(window::Id, f32),
     /// Hacer `cd` a una carpeta en la pestaña activa.
     EnterDirectory(window::Id, PathBuf),
     /// Abre o cierra el panel de plugins de una ventana.
@@ -399,11 +404,17 @@ impl Termita {
                 match event {
                     SelectionEvent::Start(cell, kind) => tab.session.start_selection(cell, kind),
                     SelectionEvent::Update(cell) => tab.session.update_selection(cell),
-                    SelectionEvent::Finish => match tab.session.selected_text() {
+                    SelectionEvent::Finish { click } => match tab.session.selected_text() {
                         // Convención de Linux: lo seleccionado va también a la
                         // selección primaria (pegar con clic central en otras apps).
                         Some(text) => return iced::clipboard::write_primary(text),
-                        None => tab.session.clear_selection(),
+                        None => {
+                            tab.session.clear_selection();
+                            // Un clic sin arrastrar selecciona el bloque de comandos.
+                            if let Some(cell) = click {
+                                tab.session.click_block(cell.row);
+                            }
+                        }
                     },
                 }
             }
@@ -475,6 +486,13 @@ impl Termita {
                     state.sidebar_tab = tab;
                     state.menu = None;
                     state.history_export = None;
+                    // La lista se crea de nuevo, arriba del todo.
+                    state.history_scroll = 0.0;
+                }
+            }
+            Message::HistoryScrolled(window, offset) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.history_scroll = offset;
                 }
             }
             Message::TreeClicked(window, path) => {
@@ -738,6 +756,9 @@ impl Termita {
                 tree: state.tree.as_ref(),
                 history: self.history.as_ref(),
                 history_export: state.history_export.as_ref(),
+                history_scroll: state.history_scroll,
+                // Cota superior del alto de la lista: el de la ventana.
+                history_height: state.size.height,
             };
             body = body.push(sidebar::view(
                 window,
@@ -1066,6 +1087,7 @@ impl Termita {
         state.sidebar_open = !state.sidebar_open;
         state.menu = None;
         state.app_menu = false;
+        state.history_scroll = 0.0;
         // El árbol, si hace falta, lo crea `sync_trees` tras este mensaje.
     }
 

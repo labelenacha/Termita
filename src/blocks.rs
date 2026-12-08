@@ -133,6 +133,11 @@ pub fn build(
     kept
 }
 
+/// Bloque que contiene la fila `line`.
+pub fn at(blocks: &[Block], line: i32) -> Option<&Block> {
+    blocks.iter().find(|b| (b.start..=b.end).contains(&line))
+}
+
 /// Bloque anterior al que hay que saltar: el anterior a `from` si se indica
 /// (el bloque con el foco), o el último bloque terminado.
 pub fn previous(blocks: &[Block], from: Option<u64>) -> Option<&Block> {
@@ -208,6 +213,17 @@ mod tests {
         let ids: Vec<u64> = blocks.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec![1, 3, 4]);
         assert_eq!(blocks[0].end, 3);
+    }
+
+    #[test]
+    fn encuentra_el_bloque_de_una_fila() {
+        let finished = HashMap::from([(1, done(0, 1))]);
+        let blocks = build([(-3, 1), (2, 2)], 2, &finished);
+        assert_eq!(at(&blocks, -4), None);
+        assert_eq!(at(&blocks, -3).map(|b| b.id), Some(1));
+        assert_eq!(at(&blocks, 1).map(|b| b.id), Some(1));
+        assert_eq!(at(&blocks, 2).map(|b| b.id), Some(2));
+        assert_eq!(at(&blocks, 3), None);
     }
 
     #[test]
