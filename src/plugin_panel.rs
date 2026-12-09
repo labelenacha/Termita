@@ -5,13 +5,15 @@
 //! ventanas y se guarda en disco), y «Temas», con la lista de temas del plugin
 //! del mismo nombre; un clic aplica el tema a todas las ventanas. El plugin
 //! «Fuentes» añade su propia pestaña, con las fuentes monoespaciadas
-//! instaladas escritas en su propio estilo.
+//! instaladas escritas en su propio estilo, y «Estilos de bloques» la suya,
+//! «Bloques», con una muestra de cada diseño de los bloques de comandos.
 
 use iced::widget::text::Shaping;
 use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
+use crate::block_styles::{BlockShape, BlockStyle, BlockStyleEntry, BlockStyleId};
 use crate::config::{ColorScheme, Rgb};
 use crate::fonts;
 use crate::plugins::{Plugin, PluginStates};
@@ -31,6 +33,8 @@ pub enum PanelTab {
     Themes,
     /// La aporta el plugin «Fuentes»; solo existe con él activo.
     Fonts,
+    /// La aporta el plugin «Estilos de bloques»; solo existe con él activo.
+    BlockStyles,
 }
 
 impl PanelTab {
@@ -39,6 +43,7 @@ impl PanelTab {
             PanelTab::Plugins => "PLUGINS",
             PanelTab::Themes => "TEMAS",
             PanelTab::Fonts => "FUENTES",
+            PanelTab::BlockStyles => "BLOQUES",
         }
     }
 }
@@ -59,6 +64,10 @@ pub struct PanelContent<'a> {
     pub active_font: Option<&'a str>,
     /// Familia de la predeterminada (`[font]` de `config.toml`), si hay.
     pub default_font: Option<&'a str>,
+    /// ¿Está activo el plugin «Estilos de bloques» (y por tanto su pestaña)?
+    pub block_styles_enabled: bool,
+    pub block_styles: &'a [BlockStyleEntry],
+    pub active_block_style: BlockStyleId,
 }
 
 pub fn view<'a>(
@@ -78,6 +87,9 @@ pub fn view<'a>(
         fonts,
         active_font,
         default_font,
+        block_styles_enabled,
+        block_styles,
+        active_block_style,
     } = content;
 
     let mut tabs = vec![PanelTab::Plugins];
@@ -87,6 +99,9 @@ pub fn view<'a>(
     if fonts_enabled {
         tabs.push(PanelTab::Fonts);
     }
+    if block_styles_enabled {
+        tabs.push(PanelTab::BlockStyles);
+    }
     let tab_buttons = tabs
         .into_iter()
         .map(|candidate| tab_button(window, candidate, candidate == tab, palette));
@@ -95,7 +110,12 @@ pub fn view<'a>(
         .spacing(2)
         .align_y(Alignment::Center)
         .push(Space::new().width(Fill));
-    if tab == PanelTab::Themes {
+    let refresh = match tab {
+        PanelTab::Themes => Some(Message::RefreshThemes),
+        PanelTab::BlockStyles => Some(Message::RefreshBlockStyles),
+        PanelTab::Plugins | PanelTab::Fonts => None,
+    };
+    if let Some(refresh) = refresh {
         header_row = header_row.push(
             button(
                 text("⟳")
@@ -104,7 +124,7 @@ pub fn view<'a>(
                     .color(color(palette.dim_text)),
             )
             .padding([0, 7])
-            .on_press(Message::RefreshThemes)
+            .on_press(refresh)
             .style(move |_theme, status| flat_button(status, palette)),
         );
     }
@@ -136,6 +156,12 @@ pub fn view<'a>(
             column![].extend(rows).spacing(2).padding([0, 8]).into()
         }
         PanelTab::Fonts => font_list(fonts, active_font, default_font, palette),
+        PanelTab::BlockStyles => {
+            let rows = block_styles.iter().map(|entry| {
+                block_style_row(entry, *entry.id() == active_block_style, scheme, palette)
+            });
+            column![].extend(rows).spacing(2).padding([0, 8]).into()
+        }
     };
 
     container(column![header, scrollable(list).width(Fill).height(Fill)])
@@ -323,6 +349,160 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
             container(column![title, error].spacing(4))
                 .width(Fill)
                 .padding([6, 8])
+                .into()
+        }
+    }
+}
+
+/// Fila de un estilo de bloques: nombre, origen y una muestra dibujada con
+/// el propio estilo (un bloque que salió bien y otro que falló). Un archivo
+/// roto sale atenuado, con su error y sin poder aplicarse.
+fn block_style_row<'a>(
+    entry: &BlockStyleEntry,
+    active: bool,
+    scheme: &ColorScheme,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let origin = match entry.id() {
+        BlockStyleId::Builtin(_) => "incorporado".to_owned(),
+        BlockStyleId::File(file_name) => file_name.clone(),
+    };
+    let name = text(entry.name().to_owned())
+        .size(palette.text_size)
+        .shaping(Shaping::Advanced)
+        .color(color(match entry {
+            BlockStyleEntry::Valid(_) => palette.text,
+            BlockStyleEntry::Broken { .. } => palette.dim_text,
+        }))
+        .font(iced::Font {
+            weight: if active {
+                iced::font::Weight::Bold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        })
+        .width(Fill);
+    let origin = text(origin)
+        .size(palette.text_size - 2.0)
+        .shaping(Shaping::Advanced)
+        .color(color(palette.dim_text));
+    let title = row![name, origin].align_y(Alignment::Center).spacing(8);
+
+    match entry {
+        BlockStyleEntry::Valid(style) => {
+            let preview = column![
+                block_preview(style, scheme, true, "ls", "src  Cargo.toml", palette),
+                block_preview(style, scheme, false, "cat nada", "No such file", palette),
+            ]
+            .spacing(if style.shape == BlockShape::Bubble {
+                style.gap.max(3.0)
+            } else {
+                0.0
+            });
+            let background = color(scheme.background);
+            let preview = container(preview)
+                .width(Fill)
+                .padding(4)
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(background)),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            button(column![title, preview].spacing(5))
+                .width(Fill)
+                .padding([6, 8])
+                .on_press(Message::ApplyBlockStyle(style.id.clone()))
+                .style(move |_theme, status| row_style(status, active, palette))
+                .into()
+        }
+        BlockStyleEntry::Broken { error, .. } => {
+            let error = text(error.clone())
+                .size(palette.text_size - 2.0)
+                .shaping(Shaping::Advanced)
+                .color(color(palette.dim_text.mix(palette.background, 0.2)));
+            container(column![title, error].spacing(4))
+                .width(Fill)
+                .padding([6, 8])
+                .into()
+        }
+    }
+}
+
+/// Un bloque de muestra (orden y una línea de salida) con el estilo dado.
+fn block_preview<'a>(
+    style: &BlockStyle,
+    scheme: &ColorScheme,
+    success: bool,
+    command: &'static str,
+    output: &'static str,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let status = style.status_color(scheme, Some(success));
+    let size = palette.text_size - 2.0;
+    let line = |content: String, rgb: Rgb| {
+        text(content)
+            .size(size)
+            .shaping(Shaping::Advanced)
+            .font(iced::Font::MONOSPACE)
+            .color(color(rgb))
+    };
+    let mut first = row![line(format!("❯ {command}"), scheme.foreground)].width(Fill);
+    if style.label {
+        let label = if success {
+            "✓ 12 ms"
+        } else {
+            "✗ 1 · 8 ms"
+        };
+        first = first.push(line(label.to_owned(), scheme.background.mix(status, 0.75)));
+    }
+    let body = column![
+        first,
+        line(
+            output.to_owned(),
+            scheme.foreground.mix(scheme.background, 0.3)
+        )
+    ];
+
+    match style.shape {
+        BlockShape::Bar => {
+            let bar = container(Space::new())
+                .width(style.border.max(1.0))
+                // Dos líneas de texto (alto de línea de iced: 1,3 × tamaño).
+                .height(size * 1.3 * 2.0)
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(iced::Color {
+                        a: 0.8,
+                        ..color(status)
+                    })),
+                    ..container::Style::default()
+                });
+            row![bar, body].spacing(4).into()
+        }
+        BlockShape::Bubble => {
+            let fill = iced::Color {
+                a: style.fill,
+                ..color(status)
+            };
+            let border = Border {
+                color: iced::Color {
+                    a: 0.8,
+                    ..color(status)
+                },
+                width: style.border,
+                radius: style.radius.into(),
+            };
+            container(body)
+                .width(Fill)
+                .padding([2.0, 4.0 + style.radius / 3.0])
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(fill)),
+                    border,
+                    ..container::Style::default()
+                })
                 .into()
         }
     }

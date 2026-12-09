@@ -2,7 +2,7 @@
 
 Termita es un emulador de terminal de uso personal, escrito en Rust.
 
-> **Estado:** en desarrollo temprano. Hitos 1, 2, 3, 4, 5 y 9 completados.
+> **Estado:** en desarrollo temprano. Hitos 1, 2, 3, 4, 5, 9, 10 y 11 completados.
 
 ## Objetivos
 
@@ -85,6 +85,27 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
 - [x] Cambiar el tamaño de las pestañas.
 - [x] Cambiar el padding del texto del terminal.
 - [x] Aplicar los cambios al momento en todas las ventanas y recordarlos entre arranques (en `~/.config/termita/settings.toml`, sin tocar `config.toml`).
+
+### Hito 11 — Estilos de bloques de comandos
+- [x] Plugin «Estilos de bloques» (activo por defecto): pestaña «Bloques» del panel derecho de plugins, como «Temas», con una muestra dibujada de cada diseño; un clic lo aplica a todas las ventanas y se recuerda entre arranques (`block_style` en `plugins.toml`). Con el plugin desactivado se usa la barra lateral.
+- [x] Estilos incorporados:
+  - [x] «Barra lateral»: el diseño original (barra verde/roja a la izquierda).
+  - [x] «Globo»: cada bloque dentro de un recuadro de esquinas redondeadas, sin barra lateral; el borde y un relleno tenue llevan el color del estado y el prompt en curso va con un borde atenuado.
+  - [x] «Globo relleno»: globo sin borde, con un fondo más marcado.
+- [x] Estilos propios en `*.toml` de `~/.config/termita/block_styles/`, con los rotos marcados con su error en la lista:
+
+  ```toml
+  name = "Mi globo"     # opcional; si falta, el nombre del archivo
+  shape = "bubble"      # "bar" (barra lateral) o "bubble" (globo, por defecto)
+  radius = 8            # radio de las esquinas, 0–24 px
+  border = 1.5          # grosor del borde o ancho de la barra, 0–8 px
+  fill = 0.08           # opacidad del relleno, 0–1
+  gap = 2               # separación entre globos pegados, 0–8 px
+  label = true          # etiqueta con el estado y la duración
+  success = "#a3be8c"   # colores opcionales; sin ellos, verde/rojo del tema
+  failure = "#bf616a"
+  running = "#81a1c1"
+  ```
 
 ## Requisitos
 

@@ -18,6 +18,7 @@ use iced::mouse::{self, ScrollDelta};
 use iced::widget::{column, container, mouse_area, pin, row, stack};
 use iced::{Element, Event, Fill, Point, Size, Subscription, Task, Theme, window};
 
+use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
 use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
 use crate::fonts;
@@ -49,6 +50,10 @@ pub struct Termita {
     themes: Vec<ThemeEntry>,
     /// Familias monoespaciadas instaladas (plugin «Fuentes»).
     fonts: Vec<String>,
+    /// Estilos de bloques disponibles (incorporados y de la carpeta).
+    block_styles: Vec<BlockStyleEntry>,
+    /// Estilo efectivo de los bloques: el elegido o, sin él, la barra lateral.
+    block_style: BlockStyle,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
     /// Cambios del menú de configuración (encima de `config.toml`).
@@ -227,6 +232,10 @@ pub enum Message {
     ApplyTheme(ThemeId),
     /// Cambia la fuente de todas las ventanas; `None` es la predeterminada.
     ApplyFont(Option<String>),
+    /// Volver a leer los estilos de bloques de su carpeta.
+    RefreshBlockStyles,
+    /// Aplica un estilo de bloques a todas las ventanas.
+    ApplyBlockStyle(BlockStyleId),
     /// Abre o cierra el panel de configuración de una ventana.
     ToggleSettingsPanel(window::Id),
     /// Cambia la pestaña del panel de configuración.
@@ -266,6 +275,8 @@ impl Termita {
             colors,
             themes,
             fonts: fonts::system_monospace_families(),
+            block_styles: block_styles::load_all(block_styles::block_styles_dir().as_deref()),
+            block_style: block_styles::default_style(),
             plugins,
             settings,
             keymap,
@@ -286,6 +297,7 @@ impl Termita {
             }
         }
         app.apply_font();
+        app.apply_block_style();
 
         let size = app.default_window_size();
         let task = match app.spawn_session(std::env::current_dir().ok(), None, size) {
@@ -604,8 +616,10 @@ impl Termita {
             }
             Message::SetPluginEnabled(plugin, enabled) => self.set_plugin_enabled(plugin, enabled),
             Message::PluginPanelTabSelected(window, tab) => {
-                if tab == PanelTab::Themes {
-                    self.refresh_themes();
+                match tab {
+                    PanelTab::Themes => self.refresh_themes(),
+                    PanelTab::BlockStyles => self.refresh_block_styles(),
+                    PanelTab::Plugins | PanelTab::Fonts => {}
                 }
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.plugin_panel_tab = tab;
@@ -618,6 +632,16 @@ impl Termita {
                     self.plugins.set_theme(&id);
                     if let Err(err) = self.plugins.save() {
                         tracing::warn!("no se pudo guardar el tema elegido: {err:#}");
+                    }
+                }
+            }
+            Message::RefreshBlockStyles => self.refresh_block_styles(),
+            Message::ApplyBlockStyle(id) => {
+                if block_styles::find(&self.block_styles, &id).is_some() {
+                    self.plugins.set_block_style(&id);
+                    self.apply_block_style();
+                    if let Err(err) = self.plugins.save() {
+                        tracing::warn!("no se pudo guardar el estilo de bloques: {err:#}");
                     }
                 }
             }
@@ -711,6 +735,8 @@ impl Termita {
                     session: &tab.session,
                     scheme: &self.colors,
                     metrics: self.metrics,
+                    block_style: &self.block_style,
+                    bleed: self.settings.value(Setting::Padding, &self.config),
                     on_resize: Message::Resized,
                     on_select: Message::Select,
                     on_input: Message::Input,
@@ -752,9 +778,11 @@ impl Termita {
         if plugin_panel_open && let Some(state) = state {
             let themes_enabled = self.plugins.is_enabled(Plugin::Themes);
             let fonts_enabled = self.plugins.is_enabled(Plugin::Fonts);
+            let block_styles_enabled = self.plugins.is_enabled(Plugin::BlockStyles);
             let tab = match state.plugin_panel_tab {
                 PanelTab::Themes if !themes_enabled => PanelTab::Plugins,
                 PanelTab::Fonts if !fonts_enabled => PanelTab::Plugins,
+                PanelTab::BlockStyles if !block_styles_enabled => PanelTab::Plugins,
                 tab => tab,
             };
             let active_theme = self.plugins.theme();
@@ -770,6 +798,9 @@ impl Termita {
                     fonts: &self.fonts,
                     active_font: self.chosen_font(),
                     default_font: self.config.font.family.as_deref(),
+                    block_styles_enabled,
+                    block_styles: &self.block_styles,
+                    active_block_style: self.block_style.id.clone(),
                 },
                 &self.colors,
                 ui_text,
@@ -1194,6 +1225,12 @@ impl Termita {
                     self.close_panel_tab(PanelTab::Fonts);
                 }
             }
+            Plugin::BlockStyles => {
+                self.apply_block_style();
+                if !enabled {
+                    self.close_panel_tab(PanelTab::BlockStyles);
+                }
+            }
         }
         // Sin pestañas que mostrar, el panel se cierra.
         if self.sidebar_tabs().is_empty() {
@@ -1267,6 +1304,32 @@ impl Termita {
                 self.plugins.theme().key()
             );
         }
+    }
+
+    /// Fija el estilo efectivo de los bloques: el guardado si el plugin está
+    /// activo y el estilo existe y es válido; si no, la barra lateral.
+    fn apply_block_style(&mut self) {
+        if !self.plugins.is_enabled(Plugin::BlockStyles) {
+            self.block_style = block_styles::default_style();
+            return;
+        }
+        let saved = self.plugins.block_style();
+        match block_styles::find(&self.block_styles, &saved) {
+            Some(style) => self.block_style = style.clone(),
+            None => {
+                tracing::warn!(
+                    "el estilo de bloques «{}» no existe o tiene errores; se usa la barra lateral",
+                    saved.key()
+                );
+                self.block_style = block_styles::default_style();
+            }
+        }
+    }
+
+    /// Vuelve a leer la carpeta de estilos de bloques y reaplica el activo.
+    fn refresh_block_styles(&mut self) {
+        self.block_styles = block_styles::load_all(block_styles::block_styles_dir().as_deref());
+        self.apply_block_style();
     }
 
     fn tree_options(&self) -> TreeOptions {

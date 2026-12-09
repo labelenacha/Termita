@@ -8,6 +8,7 @@
 //! ```toml
 //! theme = "builtin:nord"
 //! font = "JetBrains Mono"
+//! block_style = "builtin:bubble"
 //!
 //! [enabled]
 //! folders = false
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::block_styles::BlockStyleId;
 use crate::themes::ThemeId;
 
 /// Plugins incorporados.
@@ -34,14 +36,17 @@ pub enum Plugin {
     Themes,
     /// Fuente del terminal, pestaña «Fuentes» del panel derecho.
     Fonts,
+    /// Diseño de los bloques de comandos, pestaña «Bloques» del panel derecho.
+    BlockStyles,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 4] = [
+    pub const ALL: [Plugin; 5] = [
         Plugin::Folders,
         Plugin::History,
         Plugin::Themes,
         Plugin::Fonts,
+        Plugin::BlockStyles,
     ];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
@@ -51,6 +56,7 @@ impl Plugin {
             Plugin::History => "history",
             Plugin::Themes => "themes",
             Plugin::Fonts => "fonts",
+            Plugin::BlockStyles => "block_styles",
         }
     }
 
@@ -60,6 +66,7 @@ impl Plugin {
             Plugin::History => "Historial de comandos",
             Plugin::Themes => "Temas",
             Plugin::Fonts => "Fuentes",
+            Plugin::BlockStyles => "Estilos de bloques",
         }
     }
 
@@ -77,13 +84,20 @@ impl Plugin {
             Plugin::Fonts => {
                 "Fuentes monoespaciadas instaladas, con vista previa, en el panel derecho."
             }
+            Plugin::BlockStyles => {
+                "Diseño de los bloques de comandos (barra lateral, globo…), incorporados y de ~/.config/termita/block_styles/."
+            }
         }
     }
 
     /// ¿Está activo si el usuario no ha dicho nada?
     pub fn enabled_by_default(self) -> bool {
         match self {
-            Plugin::Folders | Plugin::History | Plugin::Themes | Plugin::Fonts => true,
+            Plugin::Folders
+            | Plugin::History
+            | Plugin::Themes
+            | Plugin::Fonts
+            | Plugin::BlockStyles => true,
         }
     }
 }
@@ -98,6 +112,8 @@ pub struct PluginStates {
     theme: Option<String>,
     /// Familia de la fuente elegida; `None` es la de `config.toml`.
     font: Option<String>,
+    /// Estilo de bloques elegido, como clave de [`BlockStyleId`].
+    block_style: Option<String>,
     /// Solo los plugins cuyo estado eligió el usuario. Se guardan también los
     /// identificadores desconocidos, para no perderlos al reescribir el archivo.
     enabled: BTreeMap<String, bool>,
@@ -134,6 +150,18 @@ impl PluginStates {
 
     pub fn set_font(&mut self, family: Option<&str>) {
         self.font = family.map(str::to_owned);
+    }
+
+    /// Estilo de bloques elegido; la barra lateral si no hay o no se reconoce.
+    pub fn block_style(&self) -> BlockStyleId {
+        self.block_style
+            .as_deref()
+            .and_then(BlockStyleId::from_key)
+            .unwrap_or(BlockStyleId::DEFAULT)
+    }
+
+    pub fn set_block_style(&mut self, id: &BlockStyleId) {
+        self.block_style = Some(id.key());
     }
 
     /// Ruta del archivo de estado (`~/.config/termita/plugins.toml` en Linux).
@@ -283,6 +311,20 @@ mod tests {
         assert_eq!(back.font(), Some("Fira Code"));
         states.set_font(None);
         assert!(!states.to_toml().unwrap().contains("font"));
+    }
+
+    #[test]
+    fn estilo_de_bloques_por_defecto_y_guardado() {
+        let mut states = PluginStates::default();
+        assert!(states.is_enabled(Plugin::BlockStyles));
+        assert_eq!(states.block_style(), BlockStyleId::DEFAULT);
+        states.set_block_style(&BlockStyleId::Builtin("bubble"));
+        states.set_enabled(Plugin::Folders, false);
+        let text = states.to_toml().unwrap();
+        assert!(text.contains("block_style = \"builtin:bubble\""));
+        let back = PluginStates::from_toml(&text).unwrap();
+        assert_eq!(back.block_style(), BlockStyleId::Builtin("bubble"));
+        assert!(!back.is_enabled(Plugin::Folders));
     }
 
     #[test]

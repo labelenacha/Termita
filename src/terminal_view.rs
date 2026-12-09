@@ -23,6 +23,7 @@ use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::widget::{canvas, stack};
 use iced::{Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
 
+use crate::block_styles::{BlockShape, BlockStyle};
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
 use crate::input::{self, MouseAction, MouseButton, MouseEncoding};
@@ -69,6 +70,11 @@ pub struct TerminalView<'a, Message> {
     pub session: &'a Session,
     pub scheme: &'a ColorScheme,
     pub metrics: CellMetrics,
+    /// Cómo se marcan los bloques de comandos.
+    pub block_style: &'a BlockStyle,
+    /// Margen libre alrededor del terminal (el padding): los globos de los
+    /// bloques pueden asomar a él para no pegarse al texto.
+    pub bleed: f32,
     /// Mensaje a publicar cuando cambia el tamaño del área del terminal o la
     /// sesión mostrada (p. ej. al cambiar de pestaña o mover una pestaña a
     /// otra ventana).
@@ -397,6 +403,8 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
         session: view.session,
         scheme: view.scheme,
         metrics: view.metrics,
+        block_style: view.block_style,
+        bleed: view.bleed,
     };
     stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
 }
@@ -414,6 +422,8 @@ pub struct TerminalPaint<'a> {
     pub session: &'a Session,
     pub scheme: &'a ColorScheme,
     pub metrics: CellMetrics,
+    pub block_style: &'a BlockStyle,
+    pub bleed: f32,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
@@ -460,7 +470,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         if state.signature.replace(signature) != signature {
             state.generation.set(state.generation.get().wrapping_add(1));
         }
+        // Los globos de los bloques asoman a los lados, dentro del padding.
+        let side = self.bubble_side();
         let layer = Rectangle {
+            x: bounds.x - side,
+            width: bounds.width + 2.0 * side,
             height: bounds.height + f32::from(state.generation.get() % LAYER_CYCLE),
             ..bounds
         };
@@ -523,6 +537,14 @@ enum Command {
         bounds: Rectangle,
         color: Color,
     },
+    /// Rectángulo de esquinas redondeadas con borde (globos de los bloques).
+    RoundRect {
+        bounds: Rectangle,
+        color: Color,
+        radius: f32,
+        border_width: f32,
+        border_color: Color,
+    },
     /// Texto de una fila, recortado a sus celdas (`bounds`).
     Text {
         content: String,
@@ -557,6 +579,23 @@ impl Painter {
         });
     }
 
+    fn round_rect(
+        &mut self,
+        bounds: Rectangle,
+        color: Color,
+        radius: f32,
+        border_width: f32,
+        border_color: Color,
+    ) {
+        self.commands.push(Command::RoundRect {
+            bounds,
+            color,
+            radius,
+            border_width,
+            border_color,
+        });
+    }
+
     /// Texto de `cells` celdas de ancho en una fila.
     fn text(&mut self, content: String, position: Point, cells: usize, color: Color, font: Font) {
         let size = Size::new(cells as f32 * self.metrics.width, self.metrics.height);
@@ -588,6 +627,20 @@ impl Painter {
                         rect(&mut hasher, bounds);
                         paint(&mut hasher, color);
                     }
+                    Command::RoundRect {
+                        bounds,
+                        color,
+                        radius,
+                        border_width,
+                        border_color,
+                    } => {
+                        hasher.write_u8(2);
+                        rect(&mut hasher, bounds);
+                        paint(&mut hasher, color);
+                        hasher.write_u32(radius.to_bits());
+                        hasher.write_u32(border_width.to_bits());
+                        paint(&mut hasher, border_color);
+                    }
                     Command::Text {
                         content,
                         bounds,
@@ -617,6 +670,24 @@ fn emit(renderer: &mut Renderer, origin: Point, metrics: CellMetrics, commands: 
             Command::Rect { bounds, color } => renderer.fill_quad(
                 renderer::Quad {
                     bounds: *bounds + offset,
+                    ..renderer::Quad::default()
+                },
+                *color,
+            ),
+            Command::RoundRect {
+                bounds,
+                color,
+                radius,
+                border_width,
+                border_color,
+            } => renderer.fill_quad(
+                renderer::Quad {
+                    bounds: *bounds + offset,
+                    border: iced::Border {
+                        color: *border_color,
+                        width: *border_width,
+                        radius: (*radius).into(),
+                    },
                     ..renderer::Quad::default()
                 },
                 *color,
@@ -653,23 +724,56 @@ fn emit(renderer: &mut Renderer, origin: Point, metrics: CellMetrics, commands: 
 /// primera fila visible.
 const BLOCK_LOOKBACK: i32 = 2000;
 
+/// Lo más que asoma un globo por cada lado del terminal, dentro del padding.
+const BUBBLE_SIDE: f32 = 6.0;
+
+/// Fracción de una fila en blanco vecina que ocupa un globo para no pegarse
+/// al texto (fish deja una línea en blanco entre bloques: los dos globos
+/// vecinos se la reparten y queda un hueco entre ellos).
+const BUBBLE_ROOM: f32 = 0.35;
+
+/// Cómo acaba un globo por arriba o por abajo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BubbleEdge {
+    /// El bloque sigue fuera de lo visible: el globo se alarga fuera para que
+    /// no se vean esas esquinas.
+    Clipped,
+    /// Hay una fila en blanco al lado: el globo se mete en parte en ella.
+    Room,
+    /// Pegado a otro texto: el globo se ajusta a sus filas, menos `gap`.
+    Tight,
+}
+
+/// Etiqueta de estado de un bloque: `(fila, columna, texto, color)`.
+type BlockLabel = (i32, usize, String, Rgb);
+
 impl TerminalPaint<'_> {
-    /// Marca los bloques de comandos visibles: una barra fina a la izquierda
-    /// (verde si el comando salió bien, roja si no), un fondo tenue en el
-    /// bloque con el foco y, si hay hueco al final de la línea de órdenes, su
-    /// estado y duración. Devuelve esas etiquetas para dibujarlas como texto:
-    /// `(fila, columna, texto, color)`.
+    /// Cuánto asoman los globos a cada lado (0 con la barra lateral).
+    fn bubble_side(&self) -> f32 {
+        match self.block_style.shape {
+            BlockShape::Bubble => self.bleed.clamp(0.0, BUBBLE_SIDE),
+            BlockShape::Bar => 0.0,
+        }
+    }
+
+    /// Marca los bloques de comandos visibles según el estilo elegido: una
+    /// barra a la izquierda o un globo alrededor de cada bloque (verde si el
+    /// comando salió bien, rojo si no), resaltando el bloque con el foco y,
+    /// si hay hueco al final de la línea de órdenes, su estado y duración.
+    /// Devuelve esas etiquetas para dibujarlas como texto.
     fn draw_blocks<T>(
         &self,
         painter: &mut Painter,
         term: &Term<T>,
         offset: i32,
-        cell: Size,
-    ) -> Vec<(i32, usize, String, Rgb)> {
+        size: Size,
+        cursor_row: Option<i32>,
+    ) -> Vec<BlockLabel> {
         // Los programas a pantalla completa (`vim`, `btop`…) no tienen bloques.
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return Vec::new();
         }
+        let cell = Size::new(self.metrics.width, self.metrics.height);
         let screen_lines = term.screen_lines() as i32;
         let columns = term.columns();
         let marks: Vec<Option<u64>> = (0..screen_lines)
@@ -689,16 +793,118 @@ impl TerminalPaint<'_> {
                 .rev()
                 .find_map(|line| session::row_block(term, Line(line)));
         }
+        // Bloque de cada fila visible.
+        let owners: Vec<Option<u64>> = marks
+            .iter()
+            .map(|mark| {
+                if mark.is_some() {
+                    current = *mark;
+                }
+                current
+            })
+            .collect();
 
+        let style = self.block_style;
         let focused = self.session.focused_block();
-        let bar = (cell.width * 0.2).clamp(2.0, 4.0);
         let mut labels = Vec::new();
         for (row, mark) in marks.iter().enumerate() {
             let row = row as i32;
-            if mark.is_some() {
-                current = *mark;
+            let Some(id) = owners[row as usize] else {
+                continue;
+            };
+            let Some(finished) = self.session.block_status(id) else {
+                continue;
+            };
+            if !style.label {
+                continue;
             }
-            let Some(id) = current else { continue };
+            // Etiqueta en la última fila de la línea de órdenes, si cabe.
+            let last_command_row =
+                mark.is_some() && marks.get(row as usize + 1).copied().flatten() != Some(id);
+            if last_command_row {
+                let text = finished.label();
+                let width = text.chars().count() + 1;
+                if let Some(column) = columns.checked_sub(width)
+                    && free_cells(term, Line(row - offset), column.saturating_sub(1), columns)
+                {
+                    let rgb = style.status_color(self.scheme, Some(finished.success()));
+                    labels.push((row, column, text, rgb));
+                }
+            }
+        }
+
+        match style.shape {
+            BlockShape::Bar => self.draw_bars(painter, &owners, focused, columns, cell),
+            BlockShape::Bubble => {
+                // Un globo por cada tramo de filas del mismo bloque.
+                let mut row = 0;
+                while row < owners.len() {
+                    let Some(id) = owners[row] else {
+                        row += 1;
+                        continue;
+                    };
+                    let first = row;
+                    while row < owners.len() && owners[row] == Some(id) {
+                        row += 1;
+                    }
+                    let blank = |row: usize| {
+                        cursor_row != Some(row as i32)
+                            && free_cells(term, Line(row as i32 - offset), 0, columns)
+                    };
+                    // Sin las filas en blanco de los extremos: la que fish
+                    // escribe antes de cada prompt y el hueco debajo del
+                    // último (la del cursor nunca cuenta como blanco).
+                    let clipped_top = first == 0 && marks[0] != Some(id);
+                    let mut start = first;
+                    while !clipped_top && start + 1 < row && blank(start) {
+                        start += 1;
+                    }
+                    let mut end = row;
+                    while end > start + 1 && blank(end - 1) {
+                        end -= 1;
+                    }
+                    let top = if clipped_top {
+                        BubbleEdge::Clipped
+                    } else if start > 0 && blank(start - 1) {
+                        BubbleEdge::Room
+                    } else {
+                        BubbleEdge::Tight
+                    };
+                    let bottom = if row == owners.len() && end == row {
+                        BubbleEdge::Clipped
+                    } else if end < owners.len() && blank(end) {
+                        BubbleEdge::Room
+                    } else {
+                        BubbleEdge::Tight
+                    };
+                    self.draw_bubble(
+                        painter,
+                        id,
+                        focused == Some(id),
+                        (start, end),
+                        (top, bottom),
+                        size,
+                        cell,
+                    );
+                }
+            }
+        }
+        labels
+    }
+
+    /// Barra lateral: una barra fina a la izquierda de cada fila de un bloque
+    /// terminado y un fondo tenue en las filas del bloque con el foco.
+    fn draw_bars(
+        &self,
+        painter: &mut Painter,
+        owners: &[Option<u64>],
+        focused: Option<u64>,
+        columns: usize,
+        cell: Size,
+    ) {
+        let bar = self.block_style.border.max(1.0);
+        for (row, owner) in owners.iter().enumerate() {
+            let Some(id) = *owner else { continue };
             let y = row as f32 * cell.height;
             if focused == Some(id) {
                 painter.rect(
@@ -713,11 +919,9 @@ impl TerminalPaint<'_> {
             let Some(finished) = self.session.block_status(id) else {
                 continue;
             };
-            let rgb = if finished.success() {
-                self.scheme.normal[2]
-            } else {
-                self.scheme.normal[1]
-            };
+            let rgb = self
+                .block_style
+                .status_color(self.scheme, Some(finished.success()));
             painter.rect(
                 Point::new(0.0, y),
                 Size::new(bar, cell.height),
@@ -726,21 +930,66 @@ impl TerminalPaint<'_> {
                     ..color(rgb)
                 },
             );
-
-            // Etiqueta en la última fila de la línea de órdenes, si cabe.
-            let last_command_row =
-                mark.is_some() && marks.get(row as usize + 1).copied().flatten() != Some(id);
-            if last_command_row {
-                let text = finished.label();
-                let width = text.chars().count() + 1;
-                if let Some(column) = columns.checked_sub(width)
-                    && free_cells(term, Line(row - offset), column.saturating_sub(1), columns)
-                {
-                    labels.push((row, column, text, rgb));
-                }
-            }
         }
-        labels
+    }
+
+    /// Globo: un rectángulo redondeado detrás de las filas `start..end` de
+    /// un bloque. Cada borde (arriba, abajo) se ajusta según [`BubbleEdge`].
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bubble(
+        &self,
+        painter: &mut Painter,
+        id: u64,
+        focused: bool,
+        (start, end): (usize, usize),
+        (top_edge, bottom_edge): (BubbleEdge, BubbleEdge),
+        size: Size,
+        cell: Size,
+    ) {
+        let style = self.block_style;
+        let success = self.session.block_status(id).map(|f| f.success());
+        let status = color(style.status_color(self.scheme, success));
+        let half_gap = style.gap / 2.0;
+        let overflow = style.radius + style.border + 1.0;
+        let room = cell.height * BUBBLE_ROOM;
+        let top = match top_edge {
+            BubbleEdge::Clipped => -overflow,
+            BubbleEdge::Room => start as f32 * cell.height - room,
+            BubbleEdge::Tight => start as f32 * cell.height + half_gap,
+        };
+        let bottom = match bottom_edge {
+            BubbleEdge::Clipped => size.height + overflow,
+            BubbleEdge::Room => end as f32 * cell.height + room,
+            BubbleEdge::Tight => end as f32 * cell.height - half_gap,
+        };
+        let side = self.bubble_side();
+        let bounds = Rectangle::new(
+            Point::new(-side, top),
+            Size::new(size.width + 2.0 * side, (bottom - top).max(1.0)),
+        );
+        let fill = if focused {
+            Color {
+                a: 0.35,
+                ..color(self.scheme.selection_background)
+            }
+        } else {
+            Color {
+                a: style.fill,
+                ..status
+            }
+        };
+        // El bloque en curso (el prompt) lleva el borde más tenue.
+        let border_alpha = if success.is_some() { 0.8 } else { 0.5 };
+        painter.round_rect(
+            bounds,
+            fill,
+            style.radius.min(bounds.height / 2.0),
+            style.border,
+            Color {
+                a: border_alpha,
+                ..status
+            },
+        );
     }
 
     fn paint(&self, painter: &mut Painter, size: Size) {
@@ -762,7 +1011,13 @@ impl TerminalPaint<'_> {
             && (0..term.grid().screen_lines() as i32).contains(&cursor_row);
 
         painter.rect(Point::ORIGIN, size, color(default_bg));
-        let labels = self.draw_blocks(painter, &term, offset, cell);
+        let labels = self.draw_blocks(
+            painter,
+            &term,
+            offset,
+            size,
+            cursor_visible.then_some(cursor_row),
+        );
 
         // El cursor de bloque va debajo del texto (los quads de una capa se
         // pintan antes que su texto); el carácter que tapa se escribe con el

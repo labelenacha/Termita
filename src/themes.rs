@@ -163,7 +163,7 @@ struct ThemeFile {
 }
 
 /// Nombre del archivo sin la extensión.
-fn stem(file_name: &str) -> &str {
+pub fn stem(file_name: &str) -> &str {
     file_name.strip_suffix(".toml").unwrap_or(file_name)
 }
 
@@ -178,8 +178,9 @@ pub fn parse_theme_file(file_name: &str, text: &str) -> Result<Theme> {
 }
 
 /// Error de TOML en una sola línea («línea N: motivo»), para la lista de
-/// temas; el de `toml` trae varias líneas con el fragmento señalado.
-fn short_error(err: &toml::de::Error, text: &str) -> anyhow::Error {
+/// temas y de estilos de bloques; el de `toml` trae varias líneas con el
+/// fragmento señalado.
+pub fn short_error(err: &toml::de::Error, text: &str) -> anyhow::Error {
     let message = err.message().trim();
     match err.span() {
         Some(span) => {
@@ -199,9 +200,10 @@ pub fn themes_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "termita").map(|dirs| dirs.config_dir().join("themes"))
 }
 
-/// Lee los `*.toml` de una carpeta, ordenados por nombre. Si la carpeta no
-/// existe no hay temas; los archivos ilegibles o inválidos quedan como rotos.
-pub fn scan_dir(dir: &Path) -> Vec<ThemeEntry> {
+/// Lee los `*.toml` de una carpeta, ordenados por nombre: `(archivo,
+/// contenido)`. Si la carpeta no existe no hay ninguno; un archivo ilegible
+/// lleva su error. Lo comparten los temas y los estilos de bloques.
+pub fn read_toml_dir(dir: &Path) -> Vec<(String, Result<String>)> {
     let read = match std::fs::read_dir(dir) {
         Ok(read) => read,
         Err(err) => {
@@ -222,18 +224,28 @@ pub fn scan_dir(dir: &Path) -> Vec<ThemeEntry> {
     files
         .into_iter()
         .map(|(file_name, path)| {
-            let parsed = std::fs::read_to_string(&path)
-                .with_context(|| format!("no se pudo leer {file_name}"))
-                .and_then(|text| parse_theme_file(&file_name, &text));
-            match parsed {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("no se pudo leer {file_name}"));
+            (file_name, text)
+        })
+        .collect()
+}
+
+/// Lee los temas de una carpeta, ordenados por nombre. Los archivos
+/// ilegibles o inválidos quedan como rotos.
+pub fn scan_dir(dir: &Path) -> Vec<ThemeEntry> {
+    read_toml_dir(dir)
+        .into_iter()
+        .map(
+            |(file_name, text)| match text.and_then(|text| parse_theme_file(&file_name, &text)) {
                 Ok(theme) => ThemeEntry::Valid(theme),
                 Err(err) => ThemeEntry::Broken {
                     name: stem(&file_name).to_owned(),
                     id: ThemeId::File(file_name),
                     error: format!("{err:#}"),
                 },
-            }
-        })
+            },
+        )
         .collect()
 }
 
