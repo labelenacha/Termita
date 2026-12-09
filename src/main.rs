@@ -9,7 +9,6 @@ mod fonts;
 mod history;
 mod input;
 mod keybindings;
-mod perf;
 mod plugin_panel;
 mod plugins;
 mod session;

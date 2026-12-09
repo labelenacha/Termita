@@ -15,7 +15,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
-use iced::widget::{canvas, column, container, mouse_area, pin, row, stack};
+use iced::widget::{column, container, mouse_area, pin, row, stack};
 use iced::{Element, Event, Fill, Point, Size, Subscription, Task, Theme, window};
 
 use crate::config::{ColorScheme, Config};
@@ -314,18 +314,8 @@ impl Termita {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let kind = match &message {
-            Message::Session(_, e) => format!("Session::{e:?}").chars().take(22).collect(),
-            other => format!("{other:?}")
-                .split(['(', ' ', '{'])
-                .next()
-                .unwrap_or("")
-                .to_owned(),
-        };
-        let t0 = std::time::Instant::now();
         let task = self.handle(message);
         self.sync_trees();
-        crate::perf::message(kind, t0.elapsed());
         task
     }
 
@@ -677,13 +667,6 @@ impl Termita {
     }
 
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let t0 = std::time::Instant::now();
-        let element = self.view_inner(window);
-        crate::perf::view(t0.elapsed());
-        element
-    }
-
-    fn view_inner(&self, window: window::Id) -> Element<'_, Message> {
         let background = terminal_view::color(self.colors.background);
 
         let Some(tabs) = self.workspace.window(window) else {
@@ -724,17 +707,14 @@ impl Termita {
 
         let terminal: Element<'_, Message> =
             match tabs.active().and_then(|id| self.sessions.get(&id)) {
-                Some(tab) => canvas(TerminalView {
+                Some(tab) => terminal_view::terminal(TerminalView {
                     session: &tab.session,
                     scheme: &self.colors,
                     metrics: self.metrics,
                     on_resize: Message::Resized,
                     on_select: Message::Select,
                     on_input: Message::Input,
-                })
-                .width(Fill)
-                .height(Fill)
-                .into(),
+                }),
                 None => column![].into(),
             };
 

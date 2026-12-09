@@ -1,6 +1,8 @@
 //! Widget de `iced` que dibuja una [`Session`] y avisa cuando cambia el
 //! espacio disponible para el terminal.
 
+use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
@@ -8,14 +10,18 @@ use alacritty_terminal::index::{Column, Line, Side};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::CursorShape;
-use iced::advanced::text::{self as core_text, Paragraph as _};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::text::{self as core_text, Paragraph as _, Renderer as _};
+use iced::advanced::widget::{self, Widget};
 use iced::alignment;
 use iced::font::{Style, Weight};
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
-use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Program};
+use iced::widget::canvas::{Action, Event, Geometry, Program};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::widget::{canvas, stack};
+use iced::{Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
@@ -371,18 +377,275 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
         }
     }
 
+    /// El canvas solo atiende eventos; el dibujo lo hace [`TerminalPaint`].
     fn draw(
         &self,
         _state: &ViewState,
-        renderer: &Renderer,
+        _renderer: &Renderer,
         _theme: &Theme,
-        bounds: Rectangle,
+        _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let t0 = Instant::now();
-        let geometry = self.draw_inner(renderer, bounds);
-        crate::perf::draw(t0.elapsed());
-        geometry
+        Vec::new()
+    }
+}
+
+/// Vista completa de una sesión: el canvas de [`TerminalView`] recibe el
+/// ratón y [`TerminalPaint`], encima, dibuja el grid.
+pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a, Message> {
+    let paint = TerminalPaint {
+        session: view.session,
+        scheme: view.scheme,
+        metrics: view.metrics,
+    };
+    stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
+}
+
+/// Dibuja el grid de una sesión con las primitivas del renderizador
+/// (`fill_quad`/`fill_text`) en vez de las del `canvas`.
+///
+/// El texto del `canvas` de iced 0.14 lleva un recorte infinito, y con el
+/// renderizado por software eso obliga a borrar y rellenar una máscara del
+/// tamaño de la ventana por cada tramo de texto: con `btop` (miles de tramos
+/// por frame) la interfaz se congelaba. Aquí cada tramo se recorta a sus
+/// propias celdas, así que cabe en la zona a repintar y no hace falta
+/// máscara; los tramos fuera de esa zona ni se dibujan.
+pub struct TerminalPaint<'a> {
+    pub session: &'a Session,
+    pub scheme: &'a ColorScheme,
+    pub metrics: CellMetrics,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut widget::Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn draw(
+        &self,
+        tree: &widget::Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<PaintState>();
+        let bounds = layout.bounds();
+        let mut painter = Painter::new(self.metrics);
+        self.paint(&mut painter, bounds.size());
+
+        // iced decide qué repintar comparando las primitivas de cada capa por
+        // su posición en la lista: si cambia el número de tramos (p. ej. un
+        // número de `btop` que pasa de «4%» a «32%»), todos los siguientes
+        // cuentan como distintos y salen cientos de zonas pequeñas, y por
+        // cada una se recorren todas las capas repintando enteros los fondos
+        // grandes (con `btop`, ~500 zonas y 1600 millones de píxeles por
+        // frame). Cuando el contenido cambia se alarga la capa unos píxeles
+        // por debajo de lo visible: iced lo trata como una sola zona, el
+        // terminal entero, en una pasada. El alargue recorre varios valores
+        // porque se compara con el frame de hace 2–3 buffers, no con el
+        // anterior.
+        let signature = painter.signature();
+        if state.signature.replace(signature) != signature {
+            state.generation.set(state.generation.get().wrapping_add(1));
+        }
+        let layer = Rectangle {
+            height: bounds.height + f32::from(state.generation.get() % LAYER_CYCLE),
+            ..bounds
+        };
+        let origin = bounds.position();
+        renderer.with_layer(layer, |renderer| {
+            emit(renderer, origin, self.metrics, &painter.commands);
+        });
+        // Los cursores que no son de bloque van encima del texto.
+        if !painter.overlay.is_empty() {
+            renderer.with_layer(bounds, |renderer| {
+                emit(renderer, origin, self.metrics, &painter.overlay);
+            });
+        }
+    }
+
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<PaintState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(PaintState::default())
+    }
+
+    /// Transparente al ratón: el cursor lo decide el canvas de debajo.
+    fn mouse_interaction(
+        &self,
+        _tree: &widget::Tree,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        mouse::Interaction::None
+    }
+}
+
+impl<'a, Message: 'a> From<TerminalPaint<'a>> for Element<'a, Message> {
+    fn from(paint: TerminalPaint<'a>) -> Self {
+        Element::new(paint)
+    }
+}
+
+/// Estado de [`TerminalPaint`] entre frames.
+#[derive(Default)]
+struct PaintState {
+    /// Huella de lo último que se dibujó.
+    signature: Cell<u64>,
+    /// Cuenta los cambios de contenido; alarga la capa para forzar un
+    /// repintado completo.
+    generation: Cell<u8>,
+}
+
+/// Alargues distintos de la capa (en píxeles) antes de repetir uno: más que
+/// los buffers que puede tener la superficie.
+const LAYER_CYCLE: u8 = 8;
+
+/// Una primitiva a dibujar, en coordenadas relativas al terminal.
+enum Command {
+    Rect {
+        bounds: Rectangle,
+        color: Color,
+    },
+    /// Texto de una fila, recortado a sus celdas (`bounds`).
+    Text {
+        content: String,
+        bounds: Rectangle,
+        color: Color,
+        font: Font,
+    },
+}
+
+/// Recoge lo que hay que dibujar, para saber si cambió antes de mandarlo
+/// al renderizador.
+struct Painter {
+    metrics: CellMetrics,
+    commands: Vec<Command>,
+    /// Lo que va en una capa por encima del texto (cursores finos).
+    overlay: Vec<Command>,
+}
+
+impl Painter {
+    fn new(metrics: CellMetrics) -> Self {
+        Self {
+            metrics,
+            commands: Vec::new(),
+            overlay: Vec::new(),
+        }
+    }
+
+    fn rect(&mut self, position: Point, size: Size, color: Color) {
+        self.commands.push(Command::Rect {
+            bounds: Rectangle::new(position, size),
+            color,
+        });
+    }
+
+    /// Texto de `cells` celdas de ancho en una fila.
+    fn text(&mut self, content: String, position: Point, cells: usize, color: Color, font: Font) {
+        let size = Size::new(cells as f32 * self.metrics.width, self.metrics.height);
+        self.commands.push(Command::Text {
+            content,
+            bounds: Rectangle::new(position, size),
+            color,
+            font,
+        });
+    }
+
+    /// Huella de todo lo recogido, para detectar cambios entre frames.
+    fn signature(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let rect = |hasher: &mut DefaultHasher, r: &Rectangle| {
+            for v in [r.x, r.y, r.width, r.height] {
+                hasher.write_u32(v.to_bits());
+            }
+        };
+        let paint = |hasher: &mut DefaultHasher, c: &Color| {
+            hasher.write(&c.into_rgba8());
+        };
+        for (layer, commands) in [&self.commands, &self.overlay].into_iter().enumerate() {
+            hasher.write_usize(layer);
+            for command in commands {
+                match command {
+                    Command::Rect { bounds, color } => {
+                        hasher.write_u8(0);
+                        rect(&mut hasher, bounds);
+                        paint(&mut hasher, color);
+                    }
+                    Command::Text {
+                        content,
+                        bounds,
+                        color,
+                        font,
+                    } => {
+                        hasher.write_u8(1);
+                        content.hash(&mut hasher);
+                        rect(&mut hasher, bounds);
+                        paint(&mut hasher, color);
+                        font.hash(&mut hasher);
+                    }
+                }
+            }
+        }
+        // Las medidas de celda cambian el tamaño del texto sin mover nada.
+        hasher.write_u32(self.metrics.font_size.to_bits());
+        hasher.finish()
+    }
+}
+
+/// Manda las primitivas al renderizador, desplazadas a `origin`.
+fn emit(renderer: &mut Renderer, origin: Point, metrics: CellMetrics, commands: &[Command]) {
+    let offset = Vector::new(origin.x, origin.y);
+    for command in commands {
+        match command {
+            Command::Rect { bounds, color } => renderer.fill_quad(
+                renderer::Quad {
+                    bounds: *bounds + offset,
+                    ..renderer::Quad::default()
+                },
+                *color,
+            ),
+            Command::Text {
+                content,
+                bounds,
+                color,
+                font,
+            } => {
+                let bounds = *bounds + offset;
+                renderer.fill_text(
+                    core_text::Text {
+                        content: content.clone(),
+                        bounds: bounds.size(),
+                        size: Pixels(metrics.font_size),
+                        line_height: LineHeight::Absolute(Pixels(metrics.height)),
+                        font: *font,
+                        align_x: core_text::Alignment::Default,
+                        align_y: alignment::Vertical::Top,
+                        shaping: Shaping::Advanced,
+                        wrapping: Wrapping::None,
+                    },
+                    bounds.position(),
+                    *color,
+                    bounds,
+                );
+            }
+        }
     }
 }
 
@@ -390,15 +653,15 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
 /// primera fila visible.
 const BLOCK_LOOKBACK: i32 = 2000;
 
-impl<Message> TerminalView<'_, Message> {
+impl TerminalPaint<'_> {
     /// Marca los bloques de comandos visibles: una barra fina a la izquierda
     /// (verde si el comando salió bien, roja si no), un fondo tenue en el
     /// bloque con el foco y, si hay hueco al final de la línea de órdenes, su
-    /// estado y duración. Devuelve esas etiquetas para dibujarlas encima del
-    /// texto: `(fila, columna, texto, color)`.
+    /// estado y duración. Devuelve esas etiquetas para dibujarlas como texto:
+    /// `(fila, columna, texto, color)`.
     fn draw_blocks<T>(
         &self,
-        frame: &mut Frame,
+        painter: &mut Painter,
         term: &Term<T>,
         offset: i32,
         cell: Size,
@@ -416,12 +679,16 @@ impl<Message> TerminalView<'_, Message> {
             return Vec::new();
         }
 
-        // Bloque de la fila de arriba si su prompt quedó por encima.
-        let top = -offset;
-        let lowest = (top - BLOCK_LOOKBACK).max(term.topmost_line().0);
-        let mut current = (lowest..top)
-            .rev()
-            .find_map(|line| session::row_block(term, Line(line)));
+        // Bloque de la fila de arriba si su prompt quedó por encima (si la
+        // primera fila ya tiene marca no hace falta buscarlo).
+        let mut current = None;
+        if marks.first().copied().flatten().is_none() {
+            let top = -offset;
+            let lowest = (top - BLOCK_LOOKBACK).max(term.topmost_line().0);
+            current = (lowest..top)
+                .rev()
+                .find_map(|line| session::row_block(term, Line(line)));
+        }
 
         let focused = self.session.focused_block();
         let bar = (cell.width * 0.2).clamp(2.0, 4.0);
@@ -434,7 +701,7 @@ impl<Message> TerminalView<'_, Message> {
             let Some(id) = current else { continue };
             let y = row as f32 * cell.height;
             if focused == Some(id) {
-                frame.fill_rectangle(
+                painter.rect(
                     Point::new(0.0, y),
                     Size::new(columns as f32 * cell.width, cell.height),
                     Color {
@@ -451,7 +718,7 @@ impl<Message> TerminalView<'_, Message> {
             } else {
                 self.scheme.normal[1]
             };
-            frame.fill_rectangle(
+            painter.rect(
                 Point::new(0.0, y),
                 Size::new(bar, cell.height),
                 Color {
@@ -476,8 +743,7 @@ impl<Message> TerminalView<'_, Message> {
         labels
     }
 
-    fn draw_inner(&self, renderer: &Renderer, bounds: Rectangle) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    fn paint(&self, painter: &mut Painter, size: Size) {
         let metrics = self.metrics;
         let cell = Size::new(metrics.width, metrics.height);
 
@@ -491,11 +757,27 @@ impl<Message> TerminalView<'_, Message> {
         let offset = content.display_offset as i32;
         let cursor = content.cursor;
         let selection = content.selection;
+        let cursor_row = cursor.point.line.0 + offset;
+        let cursor_visible = cursor.shape != CursorShape::Hidden
+            && (0..term.grid().screen_lines() as i32).contains(&cursor_row);
 
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), color(default_bg));
-        let labels = self.draw_blocks(&mut frame, &term, offset, cell);
+        painter.rect(Point::ORIGIN, size, color(default_bg));
+        let labels = self.draw_blocks(painter, &term, offset, cell);
+
+        // El cursor de bloque va debajo del texto (los quads de una capa se
+        // pintan antes que su texto); el carácter que tapa se escribe con el
+        // color de fondo.
+        if cursor_visible && cursor.shape == CursorShape::Block {
+            let position = Point::new(
+                cursor.point.column.0 as f32 * cell.width,
+                cursor_row as f32 * cell.height,
+            );
+            let cursor_color = resolver.named(alacritty_terminal::vte::ansi::NamedColor::Cursor);
+            painter.rect(position, cell, color(cursor_color));
+        }
 
         let mut run = TextRun::default();
+        let mut background = BackgroundRun::default();
         for indexed in content.display_iter {
             let row = indexed.point.line.0 + offset;
             let column = indexed.point.column.0;
@@ -512,28 +794,35 @@ impl<Message> TerminalView<'_, Message> {
                     colors.fg = fg;
                 }
             }
+            if cursor_visible && cursor.shape == CursorShape::Block && indexed.point == cursor.point
+            {
+                colors.fg = default_bg;
+            }
             let position = Point::new(column as f32 * cell.width, row as f32 * cell.height);
-            let width_cells = if cell_flags.contains(Flags::WIDE_CHAR) {
-                2.0
+            let cells = if cell_flags.contains(Flags::WIDE_CHAR) {
+                2
             } else {
-                1.0
+                1
             };
 
-            if colors.bg != default_bg {
-                frame.fill_rectangle(
-                    position,
-                    Size::new(cell.width * width_cells, cell.height),
-                    color(colors.bg),
-                );
+            // Fondo, agrupado en tramos del mismo color. El de la celda del
+            // cursor de bloque no se pinta para no taparlo.
+            let under_cursor = cursor_visible
+                && cursor.shape == CursorShape::Block
+                && indexed.point == cursor.point;
+            if colors.bg != default_bg && !under_cursor {
+                background.add(painter, row, column, cells, colors.bg);
+            } else {
+                background.flush(painter);
             }
 
             let decoration = cell_flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
             if decoration {
                 let thickness = (metrics.font_size / 14.0).max(1.0);
-                let width = cell.width * width_cells;
+                let width = cell.width * cells as f32;
                 if cell_flags.intersects(Flags::ALL_UNDERLINES) {
                     let y = position.y + cell.height - thickness * 2.0;
-                    frame.fill_rectangle(
+                    painter.rect(
                         Point::new(position.x, y),
                         Size::new(width, thickness),
                         color(colors.fg),
@@ -541,7 +830,7 @@ impl<Message> TerminalView<'_, Message> {
                 }
                 if cell_flags.contains(Flags::STRIKEOUT) {
                     let y = position.y + cell.height / 2.0;
-                    frame.fill_rectangle(
+                    painter.rect(
                         Point::new(position.x, y),
                         Size::new(width, thickness),
                         color(colors.fg),
@@ -551,79 +840,58 @@ impl<Message> TerminalView<'_, Message> {
 
             let c = indexed.cell.c;
             if c == ' ' || c == '\t' || cell_flags.contains(Flags::HIDDEN) {
-                run.flush(&mut frame, metrics);
+                run.flush(painter);
                 continue;
             }
 
             let font = cell_font(metrics.font, cell_flags);
             // Los caracteres anchos se dibujan solos para no descuadrar la
             // rejilla; el resto se agrupa en tramos del mismo estilo.
-            let wide = width_cells > 1.0;
+            let wide = cells > 1;
             if wide || !run.continues(row, column, colors.fg, font) {
-                run.flush(&mut frame, metrics);
+                run.flush(painter);
                 run.start(row, column, position, colors.fg, font);
             }
-            run.push(c, indexed.cell.zerowidth());
+            run.push(c, indexed.cell.zerowidth(), cells);
             if wide {
-                run.flush(&mut frame, metrics);
+                run.flush(painter);
             }
         }
-        run.flush(&mut frame, metrics);
+        run.flush(painter);
+        background.flush(painter);
 
         for (row, column, text, rgb) in labels {
-            frame.fill_text(canvas::Text {
-                content: text,
-                position: Point::new(column as f32 * cell.width, row as f32 * cell.height),
-                color: Color {
+            let cells = text.chars().count();
+            painter.text(
+                text,
+                Point::new(column as f32 * cell.width, row as f32 * cell.height),
+                cells,
+                Color {
                     a: 0.75,
                     ..color(rgb)
                 },
-                size: Pixels(metrics.font_size),
-                line_height: LineHeight::Absolute(Pixels(metrics.height)),
-                font: metrics.font,
-                shaping: Shaping::Advanced,
-                ..canvas::Text::default()
-            });
+                metrics.font,
+            );
         }
 
-        // Cursor.
-        let cursor_row = cursor.point.line.0 + offset;
-        if cursor.shape != CursorShape::Hidden
-            && (0..term.grid().screen_lines() as i32).contains(&cursor_row)
-        {
+        // Los demás cursores van encima del texto, en una capa propia.
+        if cursor_visible && cursor.shape != CursorShape::Block {
             let position = Point::new(
                 cursor.point.column.0 as f32 * cell.width,
                 cursor_row as f32 * cell.height,
             );
             let cursor_color = resolver.named(alacritty_terminal::vte::ansi::NamedColor::Cursor);
+            let mut overlay = Painter::new(metrics);
             draw_cursor(
-                &mut frame,
+                &mut overlay,
                 cursor.shape,
                 position,
                 cell,
                 cursor_color,
                 metrics,
             );
-
-            // En el cursor de bloque, se repinta el carácter con el color de fondo.
-            if cursor.shape == CursorShape::Block {
-                let under = &term.grid()[cursor.point];
-                if under.c != ' ' && under.c != '\t' {
-                    frame.fill_text(canvas::Text {
-                        content: under.c.to_string(),
-                        position,
-                        color: color(default_bg),
-                        size: Pixels(metrics.font_size),
-                        line_height: LineHeight::Absolute(Pixels(metrics.height)),
-                        font: cell_font(metrics.font, under.flags),
-                        shaping: Shaping::Advanced,
-                        ..canvas::Text::default()
-                    });
-                }
-            }
+            painter.overlay = overlay.commands;
         }
-
-        vec![frame.into_geometry()]
     }
 }
 
@@ -637,7 +905,7 @@ fn free_cells<T>(term: &Term<T>, line: Line, from: usize, to: usize) -> bool {
 }
 
 fn draw_cursor(
-    frame: &mut Frame,
+    painter: &mut Painter,
     shape: CursorShape,
     position: Point,
     cell: Size,
@@ -647,21 +915,61 @@ fn draw_cursor(
     let fill = color(cursor_color);
     let thin = (metrics.font_size / 8.0).max(1.0).round();
     match shape {
-        CursorShape::Block => frame.fill_rectangle(position, cell, fill),
-        CursorShape::Beam => frame.fill_rectangle(position, Size::new(thin, cell.height), fill),
-        CursorShape::Underline => frame.fill_rectangle(
+        CursorShape::Block => painter.rect(position, cell, fill),
+        CursorShape::Beam => painter.rect(position, Size::new(thin, cell.height), fill),
+        CursorShape::Underline => painter.rect(
             Point::new(position.x, position.y + cell.height - thin),
             Size::new(cell.width, thin),
             fill,
         ),
         CursorShape::HollowBlock => {
             let (x, y, w, h) = (position.x, position.y, cell.width, cell.height);
-            frame.fill_rectangle(Point::new(x, y), Size::new(w, thin), fill);
-            frame.fill_rectangle(Point::new(x, y + h - thin), Size::new(w, thin), fill);
-            frame.fill_rectangle(Point::new(x, y), Size::new(thin, h), fill);
-            frame.fill_rectangle(Point::new(x + w - thin, y), Size::new(thin, h), fill);
+            painter.rect(Point::new(x, y), Size::new(w, thin), fill);
+            painter.rect(Point::new(x, y + h - thin), Size::new(w, thin), fill);
+            painter.rect(Point::new(x, y), Size::new(thin, h), fill);
+            painter.rect(Point::new(x + w - thin, y), Size::new(thin, h), fill);
         }
         CursorShape::Hidden => {}
+    }
+}
+
+/// Celdas consecutivas de una fila con el mismo color de fondo, pintadas con
+/// un solo rectángulo.
+#[derive(Default)]
+struct BackgroundRun {
+    row: i32,
+    start: usize,
+    end: usize,
+    color: Option<Rgb>,
+}
+
+impl BackgroundRun {
+    fn add(&mut self, painter: &mut Painter, row: i32, column: usize, cells: usize, bg: Rgb) {
+        if self.color != Some(bg) || self.row != row || self.end != column {
+            self.flush(painter);
+            self.row = row;
+            self.start = column;
+            self.color = Some(bg);
+        }
+        self.end = column + cells;
+    }
+
+    fn flush(&mut self, painter: &mut Painter) {
+        let Some(bg) = self.color.take() else {
+            return;
+        };
+        let metrics = painter.metrics;
+        painter.rect(
+            Point::new(
+                self.start as f32 * metrics.width,
+                self.row as f32 * metrics.height,
+            ),
+            Size::new(
+                (self.end - self.start) as f32 * metrics.width,
+                metrics.height,
+            ),
+            color(bg),
+        );
     }
 }
 
@@ -671,6 +979,7 @@ struct TextRun {
     text: String,
     row: i32,
     next_column: usize,
+    cells: usize,
     position: Point,
     fg: Option<Rgb>,
     font: Font,
@@ -688,20 +997,22 @@ impl TextRun {
     fn start(&mut self, row: i32, column: usize, position: Point, fg: Rgb, font: Font) {
         self.row = row;
         self.next_column = column;
+        self.cells = 0;
         self.position = position;
         self.fg = Some(fg);
         self.font = font;
     }
 
-    fn push(&mut self, c: char, zerowidth: Option<&[char]>) {
+    fn push(&mut self, c: char, zerowidth: Option<&[char]>, cells: usize) {
         self.text.push(c);
         if let Some(extra) = zerowidth {
             self.text.extend(extra);
         }
-        self.next_column += 1;
+        self.next_column += cells;
+        self.cells += cells;
     }
 
-    fn flush(&mut self, frame: &mut Frame, metrics: CellMetrics) {
+    fn flush(&mut self, painter: &mut Painter) {
         if self.text.is_empty() {
             return;
         }
@@ -709,16 +1020,13 @@ impl TextRun {
             self.text.clear();
             return;
         };
-        frame.fill_text(canvas::Text {
-            content: std::mem::take(&mut self.text),
-            position: self.position,
-            color: color(fg),
-            size: Pixels(metrics.font_size),
-            line_height: LineHeight::Absolute(Pixels(metrics.height)),
-            font: self.font,
-            shaping: Shaping::Advanced,
-            ..canvas::Text::default()
-        });
+        painter.text(
+            std::mem::take(&mut self.text),
+            self.position,
+            self.cells,
+            color(fg),
+            self.font,
+        );
     }
 }
 
