@@ -171,7 +171,7 @@ Con el ratón, en la barra de pestañas:
 En el panel lateral de carpetas:
 
 - Muestra la carpeta en la que está la shell de la pestaña activa y la sigue cuando cambia de directorio (`cd`): el árbol pasa a mostrar solo la carpeta nueva.
-- **Clic en una carpeta**: expandirla o colapsarla. **Clic en un archivo**: seleccionarlo.
+- **Clic en una carpeta**: expandirla o colapsarla. **Clic en un archivo**: seleccionarlo. **Doble clic en un archivo**: escribir su ruta (citada, relativa a la carpeta de la shell si está dentro) donde esté el cursor, sin ejecutar nada. **Ctrl + clic en un archivo**: abrirlo con la aplicación predeterminada del sistema (`xdg-open`).
 - **Clic derecho en una carpeta** → **Entrar en la carpeta**: la shell de la pestaña activa hace `cd` a esa carpeta (descarta lo que hubiera escrito en la línea). Si hay otro programa en primer plano (un editor, `less`…), no se escribe nada. `Escape` o un clic fuera cierran el menú.
 - **`↑`**: subir la raíz del árbol a la carpeta superior, sin cambiar el directorio de la shell (hasta su próximo `cd`).
 - **`⟳`**: volver a leer el árbol del disco.

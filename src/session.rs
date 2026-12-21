@@ -288,6 +288,24 @@ impl Session {
         true
     }
 
+    /// Escribe `path`, citado y seguido de un espacio, donde esté el cursor de
+    /// la shell, sin ejecutar nada ni borrar lo escrito. No hace nada (y
+    /// devuelve `false`) si la shell no está en primer plano.
+    pub fn insert_path(&self, path: &Path) -> bool {
+        if !self.shell_in_foreground() {
+            return false;
+        }
+        self.clear_selection();
+        let mut quoted = shell_quote(path.as_os_str().as_encoded_bytes());
+        quoted.push(b' ');
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.write(crate::input::paste_bytes(
+            &String::from_utf8_lossy(&quoted),
+            bracketed,
+        ));
+        true
+    }
+
     /// Directorio de trabajo actual de la shell, si se puede averiguar.
     pub fn working_directory(&self) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]

@@ -487,17 +487,28 @@ fn row_view<'a>(
     ]
     .align_y(Alignment::Center);
 
-    let row = button(content)
-        .width(Fill)
-        .padding([2, 8])
-        .on_press(Message::TreeClicked(window, entry.path.clone()))
-        .style(move |_theme, status| row_style(status, selected, palette));
+    let clicked = Message::TreeClicked(window, entry.path.clone());
     if entry.is_dir {
+        let row = button(content)
+            .width(Fill)
+            .padding([2, 8])
+            .on_press(clicked)
+            .style(move |_theme, status| row_style(status, selected, palette));
         mouse_area(row)
             .on_right_press(Message::TreeContextMenu(window, entry.path.clone()))
             .into()
     } else {
-        row.into()
+        // El botón se traga los clics; el `mouse_area` de dentro los recibe
+        // antes para ver el doble clic. El botón queda para el resaltado.
+        let inner = mouse_area(container(content).padding([2, 8]))
+            .on_press(clicked.clone())
+            .on_double_click(Message::TreeFileDoubleClicked(window, entry.path.clone()));
+        button(inner)
+            .width(Fill)
+            .padding(0)
+            .on_press(clicked)
+            .style(move |_theme, status| row_style(status, selected, palette))
+            .into()
     }
 }
 

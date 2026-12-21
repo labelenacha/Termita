@@ -60,6 +60,8 @@ pub struct Termita {
     block_style: BlockStyle,
     /// Enlace bajo el puntero con Ctrl (plugin «Enlaces»), para subrayarlo.
     hovered_link: Option<(SessionId, Link)>,
+    /// Teclas modificadoras pulsadas ahora (Ctrl + clic en el árbol).
+    modifiers: Modifiers,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
     /// Cambios del menú de configuración (encima de `config.toml`).
@@ -206,8 +208,12 @@ pub enum Message {
     ToggleSidebar(window::Id),
     /// Cambia la pestaña del panel lateral (carpetas, historial).
     SidebarTabSelected(window::Id, SidebarTab),
-    /// Clic en una entrada del árbol de carpetas.
+    /// Clic en una entrada del árbol de carpetas (con Ctrl en un archivo,
+    /// lo abre con la aplicación del sistema).
     TreeClicked(window::Id, PathBuf),
+    /// Doble clic en un archivo del árbol: escribe su ruta en la terminal.
+    TreeFileDoubleClicked(window::Id, PathBuf),
+    ModifiersChanged(Modifiers),
     /// Volver a leer el árbol de carpetas del disco.
     TreeRefresh(window::Id),
     /// Subir la raíz del árbol a su carpeta superior.
@@ -288,6 +294,7 @@ impl Termita {
             block_styles: block_styles::load_all(block_styles::block_styles_dir().as_deref()),
             block_style: block_styles::default_style(),
             hovered_link: None,
+            modifiers: Modifiers::empty(),
             plugins,
             settings,
             keymap,
@@ -514,6 +521,22 @@ impl Termita {
             Message::HistoryScrolled(window, offset) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.history_scroll = offset;
+                }
+            }
+            Message::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            Message::TreeClicked(_, path) if self.modifiers.control() && !path.is_dir() => {
+                open_link(&path.to_string_lossy());
+            }
+            Message::TreeFileDoubleClicked(window, path) => {
+                if let Some(tab) = self.active_tab(window) {
+                    // Relativa a la carpeta de la shell si está dentro de ella.
+                    let cwd = tab.session.working_directory().unwrap_or_default();
+                    let shown = path.strip_prefix(&cwd).unwrap_or(&path);
+                    if !tab.session.insert_path(shown) {
+                        tracing::info!(
+                            "árbol: hay otro programa en primer plano; no se escribe nada"
+                        );
+                    }
                 }
             }
             Message::TreeClicked(window, path) => {
@@ -915,6 +938,9 @@ impl Termita {
             }
             Event::Window(window::Event::Resized(size)) => {
                 Some(Message::WindowResized(window, size))
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                Some(Message::ModifiersChanged(modifiers))
             }
             _ => None,
         });
