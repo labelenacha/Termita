@@ -88,6 +88,8 @@ pub struct TerminalView<'a, Message> {
     pub on_input: fn(SessionId, Vec<u8>) -> Message,
     /// Plugin de enlaces activo: Ctrl + clic abre el enlace bajo el puntero.
     pub links: bool,
+    /// Estela del cursor; `None` con el plugin inactivo.
+    pub cursor_trail: Option<TrailOptions>,
     /// Enlace subrayado ahora (el que está bajo el puntero con Ctrl).
     pub hovered_link: Option<&'a Link>,
     /// Cambió el enlace bajo el puntero con Ctrl pulsado.
@@ -474,6 +476,7 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
         block_style: view.block_style,
         bleed: view.bleed,
         link: view.hovered_link,
+        trail: view.cursor_trail,
     };
     stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
 }
@@ -495,6 +498,8 @@ pub struct TerminalPaint<'a> {
     pub bleed: f32,
     /// Enlace a subrayar (Ctrl sobre un enlace).
     pub link: Option<&'a Link>,
+    /// Estela del cursor cuando salta; `None` sin ella.
+    pub trail: Option<TrailOptions>,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
@@ -553,11 +558,62 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         renderer.with_layer(layer, |renderer| {
             emit(renderer, origin, self.metrics, &painter.commands);
         });
+        // La estela va en la capa de encima y fuera de la huella: animarla no
+        // obliga a repintar el terminal entero en cada frame.
+        if let Some(options) = self.trail {
+            let mut trail = Painter::new(self.metrics);
+            state
+                .trail
+                .draw(&mut trail, Instant::now(), options.opacity);
+            painter.overlay.extend(trail.commands);
+        }
         // Los cursores que no son de bloque van encima del texto.
         if !painter.overlay.is_empty() {
             renderer.with_layer(bounds, |renderer| {
                 emit(renderer, origin, self.metrics, &painter.overlay);
             });
+        }
+    }
+
+    /// Antes de cada frame mira si el cursor saltó y, mientras dura la
+    /// estela, pide el siguiente frame.
+    fn update(
+        &mut self,
+        tree: &mut widget::Tree,
+        event: &iced::Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        let trail = &mut tree.state.downcast_mut::<PaintState>().trail;
+        let Some(options) = self.trail else {
+            *trail = Trail::default();
+            return;
+        };
+        let now = *now;
+        let current = self.trail_cursor();
+        if let (Some(old), Some(new)) = (trail.cursor, current)
+            && old.session == new.session
+            && old.jumped_to(&new, options.threshold)
+        {
+            let from = trail.tail(now).unwrap_or(old.bounds);
+            trail.from = limit_trail(from, new.bounds, options.length);
+            trail.start = Some(now);
+            trail.duration = options.duration;
+        }
+        trail.cursor = current;
+        if trail.start.is_some() {
+            // Un frame más tras acabar, para borrar la estela.
+            if trail.progress(now).is_none() {
+                trail.start = None;
+            }
+            shell.request_redraw();
         }
     }
 
@@ -596,6 +652,124 @@ struct PaintState {
     /// Cuenta los cambios de contenido; alarga la capa para forzar un
     /// repintado completo.
     generation: Cell<u8>,
+    /// Estela del cursor (plugin `CursorTrail`).
+    trail: Trail,
+}
+
+/// Ajustes de la estela del cursor (menú de configuración).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailOptions {
+    /// Lo que tarda la cola en alcanzar al cursor y desvanecerse.
+    pub duration: Duration,
+    /// Saltos de hasta estas celdas (escribir, borrar) no dejan estela; como
+    /// el `cursor_trail_start_threshold` de Kitty.
+    pub threshold: f32,
+    /// Opacidad junto al cursor, de 0 a 1.
+    pub opacity: f32,
+    /// Longitud máxima, en celdas: en saltos más largos la cola empieza más
+    /// cerca del cursor.
+    pub length: f32,
+}
+
+/// Acerca `from` hasta que quede a lo sumo a `length` celdas de `to`.
+fn limit_trail(from: Rectangle, to: Rectangle, length: f32) -> Rectangle {
+    let dx = (from.x - to.x) / to.width.max(1.0);
+    let dy = (from.y - to.y) / to.height.max(1.0);
+    let distance = dx.hypot(dy);
+    if distance <= length {
+        return from;
+    }
+    let k = length / distance;
+    Rectangle {
+        x: to.x + (from.x - to.x) * k,
+        y: to.y + (from.y - to.y) * k,
+        ..from
+    }
+}
+/// Tope de rectángulos con los que se dibuja la estela (dos por celda).
+const TRAIL_MAX_STEPS: usize = 96;
+
+/// Cursor visible, tal como lo sigue la estela.
+#[derive(Clone, Copy)]
+struct TrailCursor {
+    session: SessionId,
+    /// Posición en el grid (no en la vista: desplazarse no es saltar).
+    line: i32,
+    column: usize,
+    /// Celda del cursor en la vista, relativa al terminal.
+    bounds: Rectangle,
+    color: Color,
+}
+
+impl TrailCursor {
+    fn jumped_to(&self, other: &TrailCursor, threshold: f32) -> bool {
+        let dy = (other.line - self.line) as f32;
+        let dx = other.column as f32 - self.column as f32;
+        dx.hypot(dy) > threshold
+    }
+}
+
+/// Estela que va del sitio de donde saltó el cursor hasta el cursor: su cola
+/// lo alcanza en [`TrailOptions::duration`] mientras se desvanece.
+#[derive(Default)]
+struct Trail {
+    /// Cursor del último frame.
+    cursor: Option<TrailCursor>,
+    /// Donde empieza la cola.
+    from: Rectangle,
+    /// Inicio de la animación en curso.
+    start: Option<Instant>,
+    /// Duración de la animación en curso.
+    duration: Duration,
+}
+
+impl Trail {
+    /// Avance de la animación en `[0, 1)`; `None` si no hay ninguna.
+    fn progress(&self, now: Instant) -> Option<f32> {
+        let t = now.saturating_duration_since(self.start?).as_secs_f32()
+            / self.duration.as_secs_f32().max(f32::EPSILON);
+        (t < 1.0).then_some(t)
+    }
+
+    /// Posición de la cola: sale despacio hacia el cursor y frena al llegar.
+    fn tail(&self, now: Instant) -> Option<Rectangle> {
+        let t = self.progress(now)?;
+        let to = self.cursor?.bounds;
+        let k = 1.0 - (1.0 - t).powi(3);
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        Some(Rectangle {
+            x: lerp(self.from.x, to.x),
+            y: lerp(self.from.y, to.y),
+            width: lerp(self.from.width, to.width),
+            height: lerp(self.from.height, to.height),
+        })
+    }
+
+    /// Rectángulos de la cola al cursor, más opacos cerca del cursor.
+    fn draw(&self, painter: &mut Painter, now: Instant, opacity: f32) {
+        let (Some(t), Some(tail), Some(cursor)) = (self.progress(now), self.tail(now), self.cursor)
+        else {
+            return;
+        };
+        let to = cursor.bounds;
+        // Dos rectángulos por celda recorrida, para que se solapen sin rayas.
+        let cells = ((to.x - tail.x) / to.width.max(1.0))
+            .abs()
+            .max(((to.y - tail.y) / to.height.max(1.0)).abs());
+        let steps = ((cells * 2.0).ceil() as usize).clamp(1, TRAIL_MAX_STEPS);
+        for i in 0..steps {
+            let k = i as f32 / steps as f32;
+            let lerp = |a: f32, b: f32| a + (b - a) * k;
+            painter.rect(
+                Point::new(lerp(tail.x, to.x), lerp(tail.y, to.y)),
+                Size::new(lerp(tail.width, to.width), lerp(tail.height, to.height)),
+                Color {
+                    a: opacity * (k + 1.0 / steps as f32) * (1.0 - t),
+                    ..cursor.color
+                },
+            );
+        }
+    }
 }
 
 /// Alargues distintos de la capa (en píxeles) antes de repetir uno: más que
@@ -941,9 +1115,11 @@ impl TerminalPaint<'_> {
                     } else {
                         BubbleEdge::Tight
                     };
-                    let bottom = if row == owners.len() && end == row {
+                    // Abajo del todo (sin desplazar) el bloque acaba en la
+                    // última fila: se cierra dentro de la vista.
+                    let bottom = if row == owners.len() && end == row && offset > 0 {
                         BubbleEdge::Clipped
-                    } else if end < owners.len() && blank(end) {
+                    } else if end == owners.len() || blank(end) {
                         BubbleEdge::Room
                     } else {
                         BubbleEdge::Tight
@@ -1030,7 +1206,7 @@ impl TerminalPaint<'_> {
         };
         let bottom = match bottom_edge {
             BubbleEdge::Clipped => size.height + overflow,
-            BubbleEdge::Room => end as f32 * cell.height + room,
+            BubbleEdge::Room => (end as f32 * cell.height + room).min(size.height - style.border),
             BubbleEdge::Tight => end as f32 * cell.height - half_gap,
         };
         let side = self.bubble_side();
@@ -1061,6 +1237,37 @@ impl TerminalPaint<'_> {
                 ..status
             },
         );
+    }
+
+    /// Cursor visible para la estela; `None` si está oculto o fuera de la vista.
+    fn trail_cursor(&self) -> Option<TrailCursor> {
+        let term = self.session.term().lock();
+        let content = term.renderable_content();
+        let cursor = content.cursor;
+        let row = cursor.point.line.0 + content.display_offset as i32;
+        if cursor.shape == CursorShape::Hidden
+            || !(0..term.grid().screen_lines() as i32).contains(&row)
+        {
+            return None;
+        }
+        let resolver = Resolver {
+            scheme: self.scheme,
+            overrides: content.colors,
+        };
+        let cell = Size::new(self.metrics.width, self.metrics.height);
+        Some(TrailCursor {
+            session: self.session.id(),
+            line: cursor.point.line.0,
+            column: cursor.point.column.0,
+            bounds: Rectangle::new(
+                Point::new(
+                    cursor.point.column.0 as f32 * cell.width,
+                    row as f32 * cell.height,
+                ),
+                cell,
+            ),
+            color: color(resolver.named(alacritty_terminal::vte::ansi::NamedColor::Cursor)),
+        })
     }
 
     fn paint(&self, painter: &mut Painter, size: Size) {
@@ -1406,6 +1613,17 @@ mod tests {
             width: 10.0,
             height: 20.0,
         }
+    }
+
+    #[test]
+    fn la_estela_no_pasa_de_su_longitud() {
+        let to = Rectangle::new(Point::new(0.0, 0.0), Size::new(10.0, 20.0));
+        // 3 celdas a la derecha: dentro del límite, no se toca.
+        let near = Rectangle::new(Point::new(30.0, 0.0), to.size());
+        assert_eq!(limit_trail(near, to, 5.0), near);
+        // 100 filas abajo con límite 5: queda a 5 filas.
+        let far = Rectangle::new(Point::new(0.0, 2000.0), to.size());
+        assert_eq!(limit_trail(far, to, 5.0).y, 100.0);
     }
 
     #[test]

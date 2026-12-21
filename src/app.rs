@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use alacritty_terminal::term::TermMode;
 use futures::StreamExt;
@@ -35,7 +36,7 @@ use crate::settings::{Setting, Settings};
 use crate::settings_panel::{self, SettingsContent, SettingsTab};
 use crate::sidebar::{self, SidebarContent, SidebarTab};
 use crate::tab_bar::{self, MenuItem, TabLabel, TabSize};
-use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView};
+use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView, TrailOptions};
 use crate::themes::{self, ThemeEntry, ThemeId};
 use crate::workspace::Workspace;
 
@@ -757,6 +758,10 @@ impl Termita {
                     on_select: Message::Select,
                     on_input: Message::Input,
                     links: self.plugins.is_enabled(Plugin::Links),
+                    cursor_trail: self
+                        .plugins
+                        .is_enabled(Plugin::CursorTrail)
+                        .then(|| self.trail_options()),
                     hovered_link: self
                         .hovered_link
                         .as_ref()
@@ -839,6 +844,7 @@ impl Termita {
                     config: &self.config,
                     keymap: &self.keymap,
                     capturing: state.capturing,
+                    trail: self.plugins.is_enabled(Plugin::CursorTrail),
                 },
                 &self.colors,
                 ui_text,
@@ -1158,6 +1164,17 @@ impl Termita {
     /// Aplica los ajustes del menú a todas las ventanas: atajos y medidas de
     /// la celda. El padding y el tamaño de las pestañas se leen al dibujar;
     /// cada terminal nota el cambio de tamaño y recalcula filas y columnas.
+    /// Ajustes de la estela del cursor, para la vista del terminal.
+    fn trail_options(&self) -> TrailOptions {
+        let value = |setting| self.settings.value(setting, &self.config);
+        TrailOptions {
+            duration: Duration::from_millis(value(Setting::TrailDuration) as u64),
+            threshold: value(Setting::TrailThreshold),
+            opacity: value(Setting::TrailOpacity) / 100.0,
+            length: value(Setting::TrailLength),
+        }
+    }
+
     fn apply_settings(&mut self) {
         self.keymap = self.settings.keymap(&self.config);
         self.apply_font();
@@ -1250,6 +1267,7 @@ impl Termita {
                 }
             }
             Plugin::Links => self.hovered_link = None,
+            Plugin::CursorTrail => {}
             Plugin::BlockStyles => {
                 self.apply_block_style();
                 if !enabled {

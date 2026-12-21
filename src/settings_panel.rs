@@ -48,6 +48,8 @@ pub struct SettingsContent<'a> {
     pub keymap: &'a Keymap,
     /// Acción cuyo atajo se está esperando en esta ventana.
     pub capturing: Option<Action>,
+    /// Plugin «Estela del cursor» activo: se muestran sus ajustes.
+    pub trail: bool,
 }
 
 pub fn view<'a>(
@@ -84,10 +86,29 @@ pub fn view<'a>(
 
     let body: Element<'a, Message> = match content.tab {
         SettingsTab::Appearance => {
-            let cards = Setting::ALL
-                .into_iter()
-                .map(|setting| setting_card(setting, content.settings, content.config, palette));
-            column![].extend(cards).spacing(6).padding([0, 8]).into()
+            let card = |setting| setting_card(setting, content.settings, content.config, palette);
+            let mut cards = column![]
+                .extend(
+                    Setting::ALL
+                        .into_iter()
+                        .filter(|setting| !Setting::TRAIL.contains(setting))
+                        .map(card),
+                )
+                .spacing(6)
+                .padding([0, 8]);
+            if content.trail {
+                cards = cards
+                    .push(
+                        container(
+                            text("Estela del cursor")
+                                .size(palette.text_size - 1.0)
+                                .color(color(palette.dim_text)),
+                        )
+                        .padding(iced::Padding::new(0.0).top(8)),
+                    )
+                    .extend(Setting::TRAIL.into_iter().map(card));
+            }
+            cards.into()
         }
         SettingsTab::Shortcuts => shortcuts(window, &content, palette),
     };
@@ -193,7 +214,7 @@ fn setting_card<'a>(
             .size(palette.text_size)
             .color(color(palette.text))
             .width(Fill),
-        text(format!("{value:.0} px"))
+        text(format!("{value:.0} {}", setting.unit()))
             .size(palette.text_size - 1.0)
             .color(color(palette.dim_text)),
     ]
@@ -217,7 +238,11 @@ fn setting_card<'a>(
     .align_y(Alignment::Center);
 
     let origin = if settings.is_changed(setting) {
-        format!("config.toml: {:.0} px", setting.base(config))
+        format!(
+            "config.toml: {:.0} {}",
+            setting.base(config),
+            setting.unit()
+        )
     } else {
         "valor de config.toml".to_owned()
     };

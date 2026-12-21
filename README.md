@@ -54,6 +54,7 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
   - [x] Plugin «Temas» (activo por defecto): pestaña «Temas» del panel derecho con los temas incorporados y los de `~/.config/termita/themes/`; un clic aplica el tema a todas las ventanas y se recuerda entre arranques.
   - [x] Plugin «Fuentes» (activo por defecto): pestaña «Fuentes» del panel derecho con las fuentes monoespaciadas instaladas, cada una escrita en su propio estilo; un clic cambia la fuente de todas las ventanas sin reiniciar las sesiones y se recuerda entre arranques.
   - [x] Plugin «Enlaces» (activo por defecto): con `Ctrl` pulsado, las URL escritas en el terminal (`http`, `https`, `ftp`, `file`, `mailto`, también partidas en varias filas) y los hipervínculos OSC 8 se subrayan al pasar el ratón; `Ctrl` + clic los abre con `xdg-open`.
+  - [x] Plugin «Estela del cursor» (inactivo por defecto): cuando el cursor salta más de 2 celdas deja una estela que lo alcanza y se desvanece, como el `cursor_trail` de Kitty. Duración, salto mínimo, opacidad y longitud máxima se ajustan en Configuración → Apariencia (o en `[cursor_trail]` de `config.toml`).
 - [ ] Plugins iniciales básicos:
   - [x] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
@@ -222,6 +223,12 @@ font_size = 13.0             # texto de la barra de pestañas, menús y paneles
 [tabs]
 width = 230.0                # ancho de cada pestaña
 height = 32.0                # alto de la barra de pestañas
+
+[cursor_trail]               # plugin «Estela del cursor»
+duration = 180.0             # ms que tarda en desaparecer (50–1000)
+threshold = 2.0              # celdas que tiene que saltar el cursor (0–20)
+opacity = 30.0               # % de opacidad junto al cursor (5–100)
+length = 40.0                # longitud máxima en celdas (2–200)
 
 [keybindings]                # "" o "none" dejan la acción sin atajo
 new_tab = "ctrl+shift+t"

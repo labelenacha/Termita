@@ -36,15 +36,35 @@ pub enum Setting {
     TabWidth,
     /// Alto de la barra de pestañas.
     TabHeight,
+    /// Lo que tarda en desaparecer la estela del cursor.
+    TrailDuration,
+    /// Celdas que tiene que saltar el cursor para dejar estela.
+    TrailThreshold,
+    /// Opacidad de la estela junto al cursor.
+    TrailOpacity,
+    /// Longitud máxima de la estela.
+    TrailLength,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 5] = [
+    pub const ALL: [Setting; 9] = [
         Setting::FontSize,
         Setting::UiFontSize,
         Setting::Padding,
         Setting::TabWidth,
         Setting::TabHeight,
+        Setting::TrailDuration,
+        Setting::TrailThreshold,
+        Setting::TrailOpacity,
+        Setting::TrailLength,
+    ];
+
+    /// Ajustes del plugin «Estela del cursor»: solo se muestran con él activo.
+    pub const TRAIL: [Setting; 4] = [
+        Setting::TrailDuration,
+        Setting::TrailThreshold,
+        Setting::TrailOpacity,
+        Setting::TrailLength,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,6 +74,24 @@ impl Setting {
             Setting::Padding => "Padding del terminal",
             Setting::TabWidth => "Ancho de las pestañas",
             Setting::TabHeight => "Alto de la barra de pestañas",
+            Setting::TrailDuration => "Tiempo en desaparecer",
+            Setting::TrailThreshold => "Salto mínimo para dejar estela",
+            Setting::TrailOpacity => "Opacidad",
+            Setting::TrailLength => "Longitud máxima",
+        }
+    }
+
+    /// Unidad con la que se muestra el valor.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Setting::FontSize
+            | Setting::UiFontSize
+            | Setting::Padding
+            | Setting::TabWidth
+            | Setting::TabHeight => "px",
+            Setting::TrailDuration => "ms",
+            Setting::TrailThreshold | Setting::TrailLength => "celdas",
+            Setting::TrailOpacity => "%",
         }
     }
 
@@ -65,6 +103,10 @@ impl Setting {
             Setting::Padding => (0.0, 40.0, 1.0),
             Setting::TabWidth => (100.0, 400.0, 10.0),
             Setting::TabHeight => (24.0, 48.0, 1.0),
+            Setting::TrailDuration => (50.0, 1000.0, 10.0),
+            Setting::TrailThreshold => (0.0, 20.0, 1.0),
+            Setting::TrailOpacity => (5.0, 100.0, 5.0),
+            Setting::TrailLength => (2.0, 200.0, 1.0),
         }
     }
 
@@ -76,6 +118,10 @@ impl Setting {
             Setting::Padding => config.window.padding,
             Setting::TabWidth => config.tabs.width,
             Setting::TabHeight => config.tabs.height,
+            Setting::TrailDuration => config.cursor_trail.duration,
+            Setting::TrailThreshold => config.cursor_trail.threshold,
+            Setting::TrailOpacity => config.cursor_trail.opacity,
+            Setting::TrailLength => config.cursor_trail.length,
         }
     }
 
@@ -96,6 +142,10 @@ pub struct Settings {
     padding: Option<f32>,
     tab_width: Option<f32>,
     tab_height: Option<f32>,
+    trail_duration: Option<f32>,
+    trail_threshold: Option<f32>,
+    trail_opacity: Option<f32>,
+    trail_length: Option<f32>,
     /// Atajos cambiados: identificador de acción → combinación (`""`: ninguna).
     /// Se conservan también los identificadores desconocidos.
     keybindings: BTreeMap<String, String>,
@@ -109,6 +159,10 @@ impl Settings {
             Setting::Padding => &mut self.padding,
             Setting::TabWidth => &mut self.tab_width,
             Setting::TabHeight => &mut self.tab_height,
+            Setting::TrailDuration => &mut self.trail_duration,
+            Setting::TrailThreshold => &mut self.trail_threshold,
+            Setting::TrailOpacity => &mut self.trail_opacity,
+            Setting::TrailLength => &mut self.trail_length,
         }
     }
 
@@ -119,6 +173,10 @@ impl Settings {
             Setting::Padding => self.padding,
             Setting::TabWidth => self.tab_width,
             Setting::TabHeight => self.tab_height,
+            Setting::TrailDuration => self.trail_duration,
+            Setting::TrailThreshold => self.trail_threshold,
+            Setting::TrailOpacity => self.trail_opacity,
+            Setting::TrailLength => self.trail_length,
         }
     }
 

@@ -24,6 +24,8 @@ pub struct Config {
     pub tabs: TabsConfig,
     /// Interfaz (barra de pestañas, menús y paneles).
     pub ui: UiConfig,
+    /// Estela del cursor (plugin «Estela del cursor»).
+    pub cursor_trail: CursorTrailConfig,
     /// Atajos de teclado: identificador de acción → combinación
     /// (`"ctrl+shift+t"`; `""` o `"none"` la dejan sin atajo).
     pub keybindings: BTreeMap<String, String>,
@@ -55,6 +57,7 @@ impl Default for Config {
             sidebar: SidebarConfig::default(),
             tabs: TabsConfig::default(),
             ui: UiConfig::default(),
+            cursor_trail: CursorTrailConfig::default(),
             keybindings: BTreeMap::new(),
             scrollback: 10_000,
             renderer: Renderer::default(),
@@ -153,6 +156,31 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self { font_size: 13.0 }
+    }
+}
+
+/// Estela que deja el cursor al saltar.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CursorTrailConfig {
+    /// Lo que tarda en desaparecer, en milisegundos.
+    pub duration: f32,
+    /// Saltos de hasta estas celdas no dejan estela.
+    pub threshold: f32,
+    /// Opacidad de la estela junto al cursor, en %.
+    pub opacity: f32,
+    /// Longitud máxima de la estela, en celdas.
+    pub length: f32,
+}
+
+impl Default for CursorTrailConfig {
+    fn default() -> Self {
+        Self {
+            duration: 180.0,
+            threshold: 2.0,
+            opacity: 30.0,
+            length: 40.0,
+        }
     }
 }
 

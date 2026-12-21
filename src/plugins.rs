@@ -40,16 +40,19 @@ pub enum Plugin {
     BlockStyles,
     /// Enlaces del terminal: Ctrl + clic los abre.
     Links,
+    /// Estela del cursor al saltar varias celdas (como `cursor_trail` de Kitty).
+    CursorTrail,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 6] = [
+    pub const ALL: [Plugin; 7] = [
         Plugin::Folders,
         Plugin::History,
         Plugin::Themes,
         Plugin::Fonts,
         Plugin::BlockStyles,
         Plugin::Links,
+        Plugin::CursorTrail,
     ];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
@@ -61,6 +64,7 @@ impl Plugin {
             Plugin::Fonts => "fonts",
             Plugin::BlockStyles => "block_styles",
             Plugin::Links => "links",
+            Plugin::CursorTrail => "cursor_trail",
         }
     }
 
@@ -72,6 +76,7 @@ impl Plugin {
             Plugin::Fonts => "Fuentes",
             Plugin::BlockStyles => "Estilos de bloques",
             Plugin::Links => "Enlaces",
+            Plugin::CursorTrail => "Estela del cursor",
         }
     }
 
@@ -95,6 +100,9 @@ impl Plugin {
             Plugin::Links => {
                 "Ctrl + clic abre las URL y los hipervínculos del terminal; con Ctrl se subrayan."
             }
+            Plugin::CursorTrail => {
+                "Cuando el cursor salta varias celdas deja una estela que se desvanece."
+            }
         }
     }
 
@@ -107,6 +115,7 @@ impl Plugin {
             | Plugin::Fonts
             | Plugin::BlockStyles
             | Plugin::Links => true,
+            Plugin::CursorTrail => false,
         }
     }
 }
@@ -341,6 +350,13 @@ mod tests {
         assert!(PluginStates::default().is_enabled(Plugin::Links));
         let states = PluginStates::from_toml("[enabled]\nlinks = false\n").unwrap();
         assert!(!states.is_enabled(Plugin::Links));
+    }
+
+    #[test]
+    fn estela_inactiva_por_defecto() {
+        assert!(!PluginStates::default().is_enabled(Plugin::CursorTrail));
+        let states = PluginStates::from_toml("[enabled]\ncursor_trail = true\n").unwrap();
+        assert!(states.is_enabled(Plugin::CursorTrail));
     }
 
     #[test]

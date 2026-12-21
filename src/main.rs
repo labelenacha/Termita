@@ -55,9 +55,11 @@ fn select_renderer(renderer: Renderer) {
         Renderer::Software => vars.push(("ICED_BACKEND", "tiny-skia,wgpu")),
         Renderer::Gpu => {
             vars.push(("ICED_BACKEND", "wgpu,tiny-skia"));
-            // Solo Vulkan (sin cargar también los drivers de OpenGL) y la GPU
-            // integrada: para un terminal sobra y ahorra memoria y batería.
-            vars.push(("WGPU_BACKEND", "vulkan"));
+            // OpenGL y la GPU integrada: para un terminal sobra y ahorra
+            // batería. Con Vulkan, iced elige alfa premultiplicado y en
+            // Hyprland la ventana sale vacía (Radeon/RADV) o translúcida
+            // (NVIDIA); OpenGL se ve bien y gasta ~10 MB más.
+            vars.push(("WGPU_BACKEND", "gl"));
             vars.push(("WGPU_POWER_PREF", "low"));
         }
     }
