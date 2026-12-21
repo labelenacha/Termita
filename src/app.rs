@@ -36,7 +36,9 @@ use crate::settings::{Setting, Settings};
 use crate::settings_panel::{self, SettingsContent, SettingsTab};
 use crate::sidebar::{self, SidebarContent, SidebarTab};
 use crate::tab_bar::{self, MenuItem, TabLabel, TabSize};
-use crate::terminal_view::{self, CellMetrics, SelectionEvent, TerminalView, TrailOptions};
+use crate::terminal_view::{
+    self, CellMetrics, PowerOptions, SelectionEvent, TerminalView, TrailOptions,
+};
 use crate::themes::{self, ThemeEntry, ThemeId};
 use crate::workspace::Workspace;
 
@@ -762,6 +764,10 @@ impl Termita {
                         .plugins
                         .is_enabled(Plugin::CursorTrail)
                         .then(|| self.trail_options()),
+                    power_type: self
+                        .plugins
+                        .is_enabled(Plugin::PowerType)
+                        .then(|| self.power_options()),
                     hovered_link: self
                         .hovered_link
                         .as_ref()
@@ -1015,6 +1021,7 @@ impl Termita {
         if let Some(bytes) = input::key_to_bytes(key, modifiers, text, app_cursor) {
             // Escribir descarta la selección, como en la mayoría de terminales.
             tab.session.clear_selection();
+            tab.session.note_keystroke();
             tab.session.write(bytes);
         }
         Task::none()
@@ -1173,6 +1180,17 @@ impl Termita {
             threshold: value(Setting::TrailThreshold),
             opacity: value(Setting::TrailOpacity) / 100.0,
             length: value(Setting::TrailLength),
+        }
+    }
+
+    /// Ajustes de las partículas de «Power type», para la vista del terminal.
+    fn power_options(&self) -> PowerOptions {
+        let value = |setting| self.settings.value(setting, &self.config);
+        PowerOptions {
+            count: value(Setting::PowerCount) as usize,
+            life: Duration::from_millis(value(Setting::PowerLife) as u64),
+            size: value(Setting::PowerSize),
+            speed: value(Setting::PowerForce) / 100.0 * 300.0,
         }
     }
 

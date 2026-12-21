@@ -33,8 +33,6 @@ impl Default for Particles {
     }
 }
 
-// Task 3 lo usa desde `terminal_view.rs`.
-#[allow(dead_code)]
 impl Particles {
     /// xorshift64 mapeado a [0, 1).
     fn random(&mut self) -> f32 {

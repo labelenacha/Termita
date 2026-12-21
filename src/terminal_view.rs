@@ -28,6 +28,7 @@ use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
 use crate::input::{self, MouseAction, MouseButton, MouseEncoding};
 use crate::links::Link;
+use crate::power_type::Particles;
 use crate::session::{self, SelectionKind, Session, SessionId, ViewportCell};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
@@ -90,6 +91,8 @@ pub struct TerminalView<'a, Message> {
     pub links: bool,
     /// Estela del cursor; `None` con el plugin inactivo.
     pub cursor_trail: Option<TrailOptions>,
+    /// Partículas de «Power type»; `None` con el plugin inactivo.
+    pub power_type: Option<PowerOptions>,
     /// Enlace subrayado ahora (el que está bajo el puntero con Ctrl).
     pub hovered_link: Option<&'a Link>,
     /// Cambió el enlace bajo el puntero con Ctrl pulsado.
@@ -477,6 +480,7 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
         bleed: view.bleed,
         link: view.hovered_link,
         trail: view.cursor_trail,
+        power: view.power_type,
     };
     stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
 }
@@ -500,6 +504,8 @@ pub struct TerminalPaint<'a> {
     pub link: Option<&'a Link>,
     /// Estela del cursor cuando salta; `None` sin ella.
     pub trail: Option<TrailOptions>,
+    /// Partículas al escribir; `None` sin ellas.
+    pub power: Option<PowerOptions>,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
@@ -567,6 +573,22 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
                 .draw(&mut trail, Instant::now(), options.opacity);
             painter.overlay.extend(trail.commands);
         }
+        if let Some(options) = self.power {
+            let now = Instant::now();
+            let half = options.size / 2.0;
+            let mut sparks = Painter::new(self.metrics);
+            for (x, y, alpha) in state.power.points(now, options.life) {
+                sparks.rect(
+                    Point::new(x - half, y - half),
+                    Size::new(options.size, options.size),
+                    Color {
+                        a: alpha,
+                        ..state.power_color
+                    },
+                );
+            }
+            painter.overlay.extend(sparks.commands);
+        }
         // Los cursores que no son de bloque van encima del texto.
         if !painter.overlay.is_empty() {
             renderer.with_layer(bounds, |renderer| {
@@ -591,13 +613,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event else {
             return;
         };
-        let trail = &mut tree.state.downcast_mut::<PaintState>().trail;
+        let now = *now;
+        let current = self.trail_cursor();
+        let state = tree.state.downcast_mut::<PaintState>();
+        self.update_power(state, current, now, shell);
+        let trail = &mut state.trail;
         let Some(options) = self.trail else {
             *trail = Trail::default();
             return;
         };
-        let now = *now;
-        let current = self.trail_cursor();
         if let (Some(old), Some(new)) = (trail.cursor, current)
             && old.session == new.session
             && old.jumped_to(&new, options.threshold)
@@ -654,6 +678,30 @@ struct PaintState {
     generation: Cell<u8>,
     /// Estela del cursor (plugin `CursorTrail`).
     trail: Trail,
+    /// Partículas de «Power type», su color (el del cursor) y la última
+    /// sesión y cuenta de teclas vistas.
+    power: Particles,
+    power_color: Color,
+    power_seen: Option<(SessionId, u64)>,
+}
+
+/// Ajustes de las partículas de «Power type» (menú de configuración).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PowerOptions {
+    /// Partículas por tecla.
+    pub count: usize,
+    /// Lo que tarda cada una en desvanecerse.
+    pub life: Duration,
+    /// Lado de cada partícula, en px.
+    pub size: f32,
+    /// Velocidad inicial máxima, en px/s.
+    pub speed: f32,
+}
+
+/// ¿Hay que soltar una explosión? Solo si es la misma sesión que en el frame
+/// anterior y su contador de teclas subió (cambiar de pestaña no cuenta).
+fn burst_due<K: PartialEq>(seen: Option<(K, u64)>, now: (K, u64)) -> bool {
+    matches!(seen, Some((key, count)) if key == now.0 && now.1 > count)
 }
 
 /// Ajustes de la estela del cursor (menú de configuración).
@@ -1239,6 +1287,44 @@ impl TerminalPaint<'_> {
         );
     }
 
+    /// Suelta una explosión en el cursor si la shell recibió una tecla y
+    /// mantiene los frames mientras quedan partículas vivas.
+    fn update_power<Message>(
+        &self,
+        state: &mut PaintState,
+        cursor: Option<TrailCursor>,
+        now: Instant,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+    ) {
+        let Some(options) = self.power else {
+            state.power.clear();
+            state.power_seen = None;
+            return;
+        };
+        let keys = (self.session.id(), self.session.keystrokes());
+        let alt = self
+            .session
+            .term()
+            .lock()
+            .mode()
+            .contains(TermMode::ALT_SCREEN);
+        if burst_due(state.power_seen, keys)
+            && !alt
+            && let Some(cursor) = cursor
+        {
+            let center = cursor.bounds.center();
+            state.power_color = cursor.color;
+            state
+                .power
+                .spawn((center.x, center.y), options.count, options.speed, now);
+        }
+        state.power_seen = Some(keys);
+        state.power.retain(now, options.life);
+        if !state.power.is_empty() {
+            shell.request_redraw();
+        }
+    }
+
     /// Cursor visible para la estela; `None` si está oculto o fuera de la vista.
     fn trail_cursor(&self) -> Option<TrailCursor> {
         let term = self.session.term().lock();
@@ -1613,6 +1699,20 @@ mod tests {
             width: 10.0,
             height: 20.0,
         }
+    }
+
+    #[test]
+    fn ignora_cambio_de_sesion() {
+        let (a, b) = (1_u64, 2_u64);
+        assert!(!burst_due(Some((a, 5)), (b, 9)));
+    }
+
+    #[test]
+    fn dispara_al_subir() {
+        let a = 1_u64;
+        assert!(burst_due(Some((a, 5)), (a, 6)));
+        assert!(!burst_due(Some((a, 6)), (a, 6)));
+        assert!(!burst_due(None, (a, 3)));
     }
 
     #[test]

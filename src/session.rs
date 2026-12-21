@@ -179,6 +179,8 @@ pub struct Session {
     finished: Arc<Mutex<HashMap<u64, Finished>>>,
     /// Bloque al que se saltó por última vez, resaltado en la vista.
     focused_block: Mutex<Option<u64>>,
+    /// Teclas que la app ha enviado al PTY (no cuenta el pegado).
+    keystrokes: AtomicU64,
 }
 
 impl Session {
@@ -233,6 +235,7 @@ impl Session {
             events: Arc::new(Mutex::new(Some(receiver))),
             finished: proxy.finished,
             focused_block: Mutex::new(None),
+            keystrokes: AtomicU64::new(0),
         })
     }
 
@@ -315,6 +318,15 @@ impl Session {
     /// Referencia compartida al receptor de eventos (para suscripciones).
     pub fn events_handle(&self) -> Arc<Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>> {
         self.events.clone()
+    }
+
+    /// Anota una tecla enviada a la shell (la vista la usa para las partículas).
+    pub fn note_keystroke(&self) {
+        self.keystrokes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn keystrokes(&self) -> u64 {
+        self.keystrokes.load(Ordering::Relaxed)
     }
 
     /// Envía bytes a la shell (teclado, pegado…).
@@ -788,6 +800,19 @@ fn foreground_group(stat: &str) -> Option<u32> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn cuenta_las_pulsaciones() {
+        let options = SessionOptions {
+            shell: Some(("sh".into(), vec![])),
+            ..SessionOptions::default()
+        };
+        let session = Session::spawn(options, size()).unwrap();
+        assert_eq!(session.keystrokes(), 0);
+        session.note_keystroke();
+        session.note_keystroke();
+        assert_eq!(session.keystrokes(), 2);
+    }
 
     #[test]
     fn cita_rutas_para_la_shell() {
