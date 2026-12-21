@@ -38,15 +38,18 @@ pub enum Plugin {
     Fonts,
     /// Diseño de los bloques de comandos, pestaña «Bloques» del panel derecho.
     BlockStyles,
+    /// Enlaces del terminal: Ctrl + clic los abre.
+    Links,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 5] = [
+    pub const ALL: [Plugin; 6] = [
         Plugin::Folders,
         Plugin::History,
         Plugin::Themes,
         Plugin::Fonts,
         Plugin::BlockStyles,
+        Plugin::Links,
     ];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
@@ -57,6 +60,7 @@ impl Plugin {
             Plugin::Themes => "themes",
             Plugin::Fonts => "fonts",
             Plugin::BlockStyles => "block_styles",
+            Plugin::Links => "links",
         }
     }
 
@@ -67,6 +71,7 @@ impl Plugin {
             Plugin::Themes => "Temas",
             Plugin::Fonts => "Fuentes",
             Plugin::BlockStyles => "Estilos de bloques",
+            Plugin::Links => "Enlaces",
         }
     }
 
@@ -87,6 +92,9 @@ impl Plugin {
             Plugin::BlockStyles => {
                 "Diseño de los bloques de comandos (barra lateral, globo…), incorporados y de ~/.config/termita/block_styles/."
             }
+            Plugin::Links => {
+                "Ctrl + clic abre las URL y los hipervínculos del terminal; con Ctrl se subrayan."
+            }
         }
     }
 
@@ -97,7 +105,8 @@ impl Plugin {
             | Plugin::History
             | Plugin::Themes
             | Plugin::Fonts
-            | Plugin::BlockStyles => true,
+            | Plugin::BlockStyles
+            | Plugin::Links => true,
         }
     }
 }
@@ -325,6 +334,13 @@ mod tests {
         let back = PluginStates::from_toml(&text).unwrap();
         assert_eq!(back.block_style(), BlockStyleId::Builtin("bubble"));
         assert!(!back.is_enabled(Plugin::Folders));
+    }
+
+    #[test]
+    fn enlaces_activo_por_defecto() {
+        assert!(PluginStates::default().is_enabled(Plugin::Links));
+        let states = PluginStates::from_toml("[enabled]\nlinks = false\n").unwrap();
+        assert!(!states.is_enabled(Plugin::Links));
     }
 
     #[test]

@@ -25,6 +25,7 @@ use crate::fonts;
 use crate::history::History;
 use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
+use crate::links::Link;
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::session::{
@@ -54,6 +55,8 @@ pub struct Termita {
     block_styles: Vec<BlockStyleEntry>,
     /// Estilo efectivo de los bloques: el elegido o, sin él, la barra lateral.
     block_style: BlockStyle,
+    /// Enlace bajo el puntero con Ctrl (plugin «Enlaces»), para subrayarlo.
+    hovered_link: Option<(SessionId, Link)>,
     /// Qué plugins están activos (común a todas las ventanas).
     plugins: PluginStates,
     /// Cambios del menú de configuración (encima de `config.toml`).
@@ -182,6 +185,10 @@ pub enum Message {
     Select(SessionId, SelectionEvent),
     /// Bytes para el PTY de una sesión (reportes de ratón).
     Input(SessionId, Vec<u8>),
+    /// Cambió el enlace bajo el puntero con Ctrl pulsado.
+    LinkHover(SessionId, Option<Link>),
+    /// Ctrl + clic en un enlace: abrirlo con la aplicación del sistema.
+    OpenLink(String),
     NewTab(window::Id),
     NewWindow(window::Id),
     CloseTab(SessionId),
@@ -277,6 +284,7 @@ impl Termita {
             fonts: fonts::system_monospace_families(),
             block_styles: block_styles::load_all(block_styles::block_styles_dir().as_deref()),
             block_style: block_styles::default_style(),
+            hovered_link: None,
             plugins,
             settings,
             keymap,
@@ -423,6 +431,14 @@ impl Termita {
             Message::Input(id, bytes) => {
                 if let Some(tab) = self.sessions.get(&id) {
                     tab.session.write(bytes);
+                }
+            }
+            Message::LinkHover(id, link) => {
+                self.hovered_link = link.map(|link| (id, link));
+            }
+            Message::OpenLink(uri) => {
+                if self.plugins.is_enabled(Plugin::Links) {
+                    open_link(&uri);
                 }
             }
             Message::NewTab(window) => self.new_tab(window),
@@ -740,6 +756,14 @@ impl Termita {
                     on_resize: Message::Resized,
                     on_select: Message::Select,
                     on_input: Message::Input,
+                    links: self.plugins.is_enabled(Plugin::Links),
+                    hovered_link: self
+                        .hovered_link
+                        .as_ref()
+                        .filter(|(id, _)| *id == tab.session.id())
+                        .map(|(_, link)| link),
+                    on_link_hover: Message::LinkHover,
+                    on_open_link: Message::OpenLink,
                 }),
                 None => column![].into(),
             };
@@ -1225,6 +1249,7 @@ impl Termita {
                     self.close_panel_tab(PanelTab::Fonts);
                 }
             }
+            Plugin::Links => self.hovered_link = None,
             Plugin::BlockStyles => {
                 self.apply_block_style();
                 if !enabled {
@@ -1527,5 +1552,22 @@ mod tests {
     #[test]
     fn el_icono_incrustado_tiene_el_tamano_esperado() {
         assert!(window_icon().is_some());
+    }
+}
+
+/// Abre un enlace con `xdg-open`, sin esperar a que termine (un hilo recoge
+/// el proceso para que no quede zombi).
+fn open_link(uri: &str) {
+    match std::process::Command::new("xdg-open")
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(err) => tracing::warn!("no se pudo abrir {uri}: {err}"),
     }
 }

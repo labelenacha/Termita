@@ -53,6 +53,7 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
   - [x] El panel lateral tiene una pestaña por plugin activo; sin ninguno, desaparece su botón.
   - [x] Plugin «Temas» (activo por defecto): pestaña «Temas» del panel derecho con los temas incorporados y los de `~/.config/termita/themes/`; un clic aplica el tema a todas las ventanas y se recuerda entre arranques.
   - [x] Plugin «Fuentes» (activo por defecto): pestaña «Fuentes» del panel derecho con las fuentes monoespaciadas instaladas, cada una escrita en su propio estilo; un clic cambia la fuente de todas las ventanas sin reiniciar las sesiones y se recuerda entre arranques.
+  - [x] Plugin «Enlaces» (activo por defecto): con `Ctrl` pulsado, las URL escritas en el terminal (`http`, `https`, `ftp`, `file`, `mailto`, también partidas en varias filas) y los hipervínculos OSC 8 se subrayan al pasar el ratón; `Ctrl` + clic los abre con `xdg-open`.
 - [ ] Plugins iniciales básicos:
   - [x] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
@@ -155,6 +156,7 @@ Con el ratón, en el terminal:
 - **Arrastrar**: seleccionar texto. **Doble clic**: seleccionar una palabra. **Triple clic**: seleccionar una línea.
 - Lo seleccionado también va a la selección primaria de Linux (se puede pegar con clic central en otras aplicaciones).
 - Escribir en el terminal descarta la selección.
+- **`Ctrl` + clic** en una URL o un hipervínculo: abrirlo en el navegador (plugin «Enlaces»). Con `Ctrl` pulsado, el enlace bajo el puntero se subraya.
 
 Con el ratón, en la barra de pestañas:
 

@@ -27,6 +27,7 @@ use crate::block_styles::{BlockShape, BlockStyle};
 use crate::colors::Resolver;
 use crate::config::{ColorScheme, Rgb};
 use crate::input::{self, MouseAction, MouseButton, MouseEncoding};
+use crate::links::Link;
 use crate::session::{self, SelectionKind, Session, SessionId, ViewportCell};
 
 /// Dimensiones de una celda del terminal para una fuente y tamaño concretos.
@@ -85,6 +86,14 @@ pub struct TerminalView<'a, Message> {
     /// los pide (`btop`, `htop`, `vim`…) y flechas de la rueda en la
     /// pantalla alternativa.
     pub on_input: fn(SessionId, Vec<u8>) -> Message,
+    /// Plugin de enlaces activo: Ctrl + clic abre el enlace bajo el puntero.
+    pub links: bool,
+    /// Enlace subrayado ahora (el que está bajo el puntero con Ctrl).
+    pub hovered_link: Option<&'a Link>,
+    /// Cambió el enlace bajo el puntero con Ctrl pulsado.
+    pub on_link_hover: fn(SessionId, Option<Link>) -> Message,
+    /// Ctrl + clic en un enlace.
+    pub on_open_link: fn(String) -> Message,
 }
 
 /// Pasos de una selección de texto con el ratón.
@@ -124,6 +133,8 @@ pub struct ViewState {
     report_cell: Option<(usize, usize)>,
     /// Desplazamiento de rueda en píxeles aún sin completar una línea.
     wheel_lines: f32,
+    /// Enlace bajo el puntero con Ctrl pulsado (último notificado).
+    link: Option<Link>,
 }
 
 impl ViewState {
@@ -162,6 +173,47 @@ pub fn cell_at(position: Vector, metrics: CellMetrics) -> ViewportCell {
 }
 
 impl<Message> TerminalView<'_, Message> {
+    /// Enlaces con Ctrl: avisa del enlace bajo el puntero (para subrayarlo)
+    /// cuando cambia, y Ctrl + clic izquierdo lo abre. Va antes del reporte
+    /// de ratón, así que también funciona en programas que piden el ratón.
+    fn follow_link(
+        &self,
+        state: &mut ViewState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let id = self.session.id();
+        let under_cursor = || {
+            let position = cursor.position_in(bounds)?;
+            let cell = cell_at(Vector::new(position.x, position.y), self.metrics);
+            self.session.link_at(cell)
+        };
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if state.modifiers.control() =>
+            {
+                let link = under_cursor()?;
+                state.link = None;
+                Some(Action::publish((self.on_open_link)(link.uri)).and_capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
+            | Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => {
+                let wanted = if state.modifiers.control() && !state.selecting {
+                    under_cursor()
+                } else {
+                    None
+                };
+                if wanted == state.link {
+                    return None;
+                }
+                state.link = wanted.clone();
+                Some(Action::publish((self.on_link_hover)(id, wanted)))
+            }
+            _ => None,
+        }
+    }
+
     /// El programa pidió reportes de ratón.
     fn mouse_mode(&self) -> bool {
         self.session
@@ -325,8 +377,20 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
             return Some(Action::publish((self.on_resize)(current.0, current.1)));
         }
 
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
-            state.modifiers = *modifiers;
+        let modifiers_changed =
+            if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+                state.modifiers = *modifiers;
+                true
+            } else {
+                false
+            };
+
+        if self.links
+            && let Some(action) = self.follow_link(state, event, bounds, cursor)
+        {
+            return Some(action);
+        }
+        if modifiers_changed {
             return None;
         }
 
@@ -372,11 +436,15 @@ impl<Message> Program<Message> for TerminalView<'_, Message> {
 
     fn mouse_interaction(
         &self,
-        _state: &ViewState,
+        state: &ViewState,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if cursor.is_over(bounds) && !self.mouse_mode() {
+        if !cursor.is_over(bounds) {
+            mouse::Interaction::default()
+        } else if state.link.is_some() {
+            mouse::Interaction::Pointer
+        } else if !self.mouse_mode() {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()
@@ -405,6 +473,7 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
         metrics: view.metrics,
         block_style: view.block_style,
         bleed: view.bleed,
+        link: view.hovered_link,
     };
     stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
 }
@@ -424,6 +493,8 @@ pub struct TerminalPaint<'a> {
     pub metrics: CellMetrics,
     pub block_style: &'a BlockStyle,
     pub bleed: f32,
+    /// Enlace a subrayar (Ctrl sobre un enlace).
+    pub link: Option<&'a Link>,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
@@ -1129,14 +1200,33 @@ impl TerminalPaint<'_> {
             );
         }
 
-        // Los demás cursores van encima del texto, en una capa propia.
+        // Los demás cursores y el subrayado del enlace van encima del texto,
+        // en una capa propia.
+        let mut overlay = Painter::new(metrics);
+        if let Some(link) = self.link {
+            let thickness = (metrics.font_size / 14.0).max(1.0);
+            let rows = 0..term.grid().screen_lines() as i32;
+            for &(line, start, end) in &link.segments {
+                let row = line + offset;
+                if !rows.contains(&row) {
+                    continue;
+                }
+                overlay.rect(
+                    Point::new(
+                        start as f32 * cell.width,
+                        (row + 1) as f32 * cell.height - thickness,
+                    ),
+                    Size::new(end.saturating_sub(start) as f32 * cell.width, thickness),
+                    color(self.scheme.foreground),
+                );
+            }
+        }
         if cursor_visible && cursor.shape != CursorShape::Block {
             let position = Point::new(
                 cursor.point.column.0 as f32 * cell.width,
                 cursor_row as f32 * cell.height,
             );
             let cursor_color = resolver.named(alacritty_terminal::vte::ansi::NamedColor::Cursor);
-            let mut overlay = Painter::new(metrics);
             draw_cursor(
                 &mut overlay,
                 cursor.shape,
@@ -1145,8 +1235,8 @@ impl TerminalPaint<'_> {
                 cursor_color,
                 metrics,
             );
-            painter.overlay = overlay.commands;
         }
+        painter.overlay = overlay.commands;
     }
 }
 

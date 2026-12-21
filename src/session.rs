@@ -17,12 +17,14 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty;
 use anyhow::{Context, Result};
 use futures::channel::mpsc;
 
 use crate::blocks::{self, Block, Finished};
+use crate::links::{self, Link};
 
 /// Identificador único de una sesión dentro del proceso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -373,6 +375,13 @@ impl Session {
             .filter(|text| !text.is_empty())
     }
 
+    /// Enlace bajo una celda visible: un hipervínculo OSC 8 o una URL
+    /// escrita en el texto (aunque ocupe varias filas por el ajuste de línea).
+    pub fn link_at(&self, cell: ViewportCell) -> Option<Link> {
+        let term = self.term.lock();
+        link_at(&term, viewport_to_grid(&term, cell))
+    }
+
     /// Desplaza la vista por el historial (positivo = hacia arriba).
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
@@ -516,6 +525,95 @@ pub fn row_block<T>(term: &Term<T>, line: Line) -> Option<u64> {
         let cell = &row[Column(column)];
         cell.extra.as_ref()?;
         blocks::block_from_uri(cell.hyperlink()?.uri())
+    })
+}
+
+/// Enlace en un punto del grid (ver [`Session::link_at`]).
+fn link_at<T>(term: &Term<T>, point: Point) -> Option<Link> {
+    let grid = term.grid();
+    let columns = term.columns();
+    if columns == 0 {
+        return None;
+    }
+    // Hipervínculo OSC 8: las celdas vecinas de la fila con el mismo enlace.
+    if let Some(link) = grid[point].hyperlink() {
+        if !links::is_openable(link.uri()) {
+            return None;
+        }
+        let row = &grid[point.line];
+        let same = |column: usize| row[Column(column)].hyperlink().as_ref() == Some(&link);
+        let mut start = point.column.0;
+        while start > 0 && same(start - 1) {
+            start -= 1;
+        }
+        let mut end = point.column.0 + 1;
+        while end < columns && same(end) {
+            end += 1;
+        }
+        return Some(Link {
+            uri: link.uri().to_owned(),
+            segments: vec![(point.line.0, start, end)],
+        });
+    }
+
+    // Línea lógica: las filas unidas por el ajuste de línea (WRAPLINE en la
+    // última celda de la fila anterior).
+    let wraps = |line: Line| {
+        grid[line][Column(columns - 1)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    };
+    let top = grid.topmost_line();
+    let bottom = grid.bottommost_line();
+    let mut first = point.line;
+    while first > top && wraps(first - 1) {
+        first -= 1;
+    }
+    let mut last = point.line;
+    while last < bottom && wraps(last) {
+        last += 1;
+    }
+
+    let mut chars = Vec::new();
+    let mut cells = Vec::new();
+    let mut target = None;
+    for line in first.0..=last.0 {
+        let row = &grid[Line(line)];
+        for column in 0..columns {
+            let cell = &row[Column(column)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                // El espaciador de un carácter ancho cuenta como ese carácter.
+                if Line(line) == point.line && column == point.column.0 {
+                    target = chars.len().checked_sub(1);
+                }
+                continue;
+            }
+            if Line(line) == point.line && column == point.column.0 {
+                target = Some(chars.len());
+            }
+            chars.push(cell.c);
+            cells.push((line, column));
+        }
+    }
+    let (start, end) = links::url_at(&chars, target?)?;
+
+    let mut segments: Vec<(i32, usize, usize)> = Vec::new();
+    for &(line, column) in &cells[start..end] {
+        let wide = grid[Line(line)][Column(column)]
+            .flags
+            .contains(Flags::WIDE_CHAR);
+        let next = column + if wide { 2 } else { 1 };
+        match segments.last_mut() {
+            Some(segment) if segment.0 == line => segment.2 = next,
+            _ => segments.push((line, column, next)),
+        }
+    }
+    Some(Link {
+        uri: chars[start..end].iter().collect(),
+        segments,
     })
 }
 
