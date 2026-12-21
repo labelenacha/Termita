@@ -72,7 +72,7 @@ impl Particles {
         self.list.clear();
     }
 
-    /// `(x, y, alpha)` de cada partícula; `alpha = 1 − edad/life`.
+    /// `(x, y, alpha)` de cada partícula; `alpha = 1 − edad/life`, nunca negativo.
     pub fn points(
         &self,
         now: Instant,
@@ -84,7 +84,7 @@ impl Particles {
             (
                 p.origin.0 + p.velocity.0 * t,
                 p.origin.1 + p.velocity.1 * t + 0.5 * GRAVITY * t * t,
-                1.0 - age.as_secs_f32() / life.as_secs_f32(),
+                (1.0 - t / life.as_secs_f32()).max(0.0),
             )
         })
     }
@@ -96,6 +96,17 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn alfa_siempre_entre_0_y_1() {
+        let t0 = Instant::now();
+        let mut p = Particles::default();
+        p.spawn((10.0, 10.0), 12, 200.0, t0);
+        assert!(
+            p.points(t0 + MS(601), MS(600))
+                .all(|(_, _, a)| (0.0..=1.0).contains(&a))
+        );
+    }
 
     #[test]
     fn suelta_las_pedidas() {

@@ -614,7 +614,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
             return;
         };
         let now = *now;
-        let current = self.trail_cursor();
+        let current = (self.trail.is_some() || self.power.is_some())
+            .then(|| self.trail_cursor())
+            .flatten();
         let state = tree.state.downcast_mut::<PaintState>();
         self.update_power(state, current, now, shell);
         let trail = &mut state.trail;
@@ -1302,14 +1304,16 @@ impl TerminalPaint<'_> {
             return;
         };
         let keys = (self.session.id(), self.session.keystrokes());
-        let alt = self
-            .session
-            .term()
-            .lock()
-            .mode()
-            .contains(TermMode::ALT_SCREEN);
+        if state.power_seen.is_some_and(|(id, _)| id != keys.0) {
+            state.power.clear();
+        }
         if burst_due(state.power_seen, keys)
-            && !alt
+            && !self
+                .session
+                .term()
+                .lock()
+                .mode()
+                .contains(TermMode::ALT_SCREEN)
             && let Some(cursor) = cursor
         {
             let center = cursor.bounds.center();
