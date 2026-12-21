@@ -44,10 +44,18 @@ pub enum Setting {
     TrailOpacity,
     /// Longitud máxima de la estela.
     TrailLength,
+    /// Partículas por tecla del plugin «Power type».
+    PowerCount,
+    /// Tiempo de vida de las partículas.
+    PowerLife,
+    /// Tamaño de las partículas.
+    PowerSize,
+    /// Fuerza de la explosión.
+    PowerForce,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 13] = [
         Setting::FontSize,
         Setting::UiFontSize,
         Setting::Padding,
@@ -57,6 +65,10 @@ impl Setting {
         Setting::TrailThreshold,
         Setting::TrailOpacity,
         Setting::TrailLength,
+        Setting::PowerCount,
+        Setting::PowerLife,
+        Setting::PowerSize,
+        Setting::PowerForce,
     ];
 
     /// Ajustes del plugin «Estela del cursor»: solo se muestran con él activo.
@@ -65,6 +77,14 @@ impl Setting {
         Setting::TrailThreshold,
         Setting::TrailOpacity,
         Setting::TrailLength,
+    ];
+
+    /// Ajustes del plugin «Power type»: solo se muestran con él activo.
+    pub const POWER: [Setting; 4] = [
+        Setting::PowerCount,
+        Setting::PowerLife,
+        Setting::PowerSize,
+        Setting::PowerForce,
     ];
 
     pub fn label(self) -> &'static str {
@@ -78,6 +98,10 @@ impl Setting {
             Setting::TrailThreshold => "Salto mínimo para dejar estela",
             Setting::TrailOpacity => "Opacidad",
             Setting::TrailLength => "Longitud máxima",
+            Setting::PowerCount => "Partículas por tecla",
+            Setting::PowerLife => "Tiempo de vida",
+            Setting::PowerSize => "Tamaño",
+            Setting::PowerForce => "Fuerza",
         }
     }
 
@@ -88,10 +112,12 @@ impl Setting {
             | Setting::UiFontSize
             | Setting::Padding
             | Setting::TabWidth
-            | Setting::TabHeight => "px",
-            Setting::TrailDuration => "ms",
+            | Setting::TabHeight
+            | Setting::PowerSize => "px",
+            Setting::TrailDuration | Setting::PowerLife => "ms",
+            Setting::PowerCount => "partículas",
             Setting::TrailThreshold | Setting::TrailLength => "celdas",
-            Setting::TrailOpacity => "%",
+            Setting::TrailOpacity | Setting::PowerForce => "%",
         }
     }
 
@@ -107,6 +133,10 @@ impl Setting {
             Setting::TrailThreshold => (0.0, 20.0, 1.0),
             Setting::TrailOpacity => (5.0, 100.0, 5.0),
             Setting::TrailLength => (2.0, 200.0, 1.0),
+            Setting::PowerCount => (1.0, 40.0, 1.0),
+            Setting::PowerLife => (100.0, 2000.0, 50.0),
+            Setting::PowerSize => (1.0, 8.0, 1.0),
+            Setting::PowerForce => (10.0, 300.0, 10.0),
         }
     }
 
@@ -122,6 +152,10 @@ impl Setting {
             Setting::TrailThreshold => config.cursor_trail.threshold,
             Setting::TrailOpacity => config.cursor_trail.opacity,
             Setting::TrailLength => config.cursor_trail.length,
+            Setting::PowerCount => config.power_type.count,
+            Setting::PowerLife => config.power_type.life,
+            Setting::PowerSize => config.power_type.size,
+            Setting::PowerForce => config.power_type.force,
         }
     }
 
@@ -146,6 +180,10 @@ pub struct Settings {
     trail_threshold: Option<f32>,
     trail_opacity: Option<f32>,
     trail_length: Option<f32>,
+    power_count: Option<f32>,
+    power_life: Option<f32>,
+    power_size: Option<f32>,
+    power_force: Option<f32>,
     /// Atajos cambiados: identificador de acción → combinación (`""`: ninguna).
     /// Se conservan también los identificadores desconocidos.
     keybindings: BTreeMap<String, String>,
@@ -163,6 +201,10 @@ impl Settings {
             Setting::TrailThreshold => &mut self.trail_threshold,
             Setting::TrailOpacity => &mut self.trail_opacity,
             Setting::TrailLength => &mut self.trail_length,
+            Setting::PowerCount => &mut self.power_count,
+            Setting::PowerLife => &mut self.power_life,
+            Setting::PowerSize => &mut self.power_size,
+            Setting::PowerForce => &mut self.power_force,
         }
     }
 
@@ -177,6 +219,10 @@ impl Settings {
             Setting::TrailThreshold => self.trail_threshold,
             Setting::TrailOpacity => self.trail_opacity,
             Setting::TrailLength => self.trail_length,
+            Setting::PowerCount => self.power_count,
+            Setting::PowerLife => self.power_life,
+            Setting::PowerSize => self.power_size,
+            Setting::PowerForce => self.power_force,
         }
     }
 
@@ -321,6 +367,11 @@ mod tests {
         );
         assert_eq!(settings.value(Setting::UiFontSize, &config), 13.0);
         assert_eq!(Settings::from_toml("").unwrap(), settings);
+    }
+
+    #[test]
+    fn power_life_parte_de_config() {
+        assert_eq!(Setting::PowerLife.base(&Config::default()), 600.0);
     }
 
     #[test]

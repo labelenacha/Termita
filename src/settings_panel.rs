@@ -50,6 +50,8 @@ pub struct SettingsContent<'a> {
     pub capturing: Option<Action>,
     /// Plugin «Estela del cursor» activo: se muestran sus ajustes.
     pub trail: bool,
+    /// Plugin «Power type» activo: se muestran sus ajustes.
+    pub power: bool,
 }
 
 pub fn view<'a>(
@@ -91,7 +93,9 @@ pub fn view<'a>(
                 .extend(
                     Setting::ALL
                         .into_iter()
-                        .filter(|setting| !Setting::TRAIL.contains(setting))
+                        .filter(|setting| {
+                            !Setting::TRAIL.contains(setting) && !Setting::POWER.contains(setting)
+                        })
                         .map(card),
                 )
                 .spacing(6)
@@ -107,6 +111,18 @@ pub fn view<'a>(
                         .padding(iced::Padding::new(0.0).top(8)),
                     )
                     .extend(Setting::TRAIL.into_iter().map(card));
+            }
+            if content.power {
+                cards = cards
+                    .push(
+                        container(
+                            text("Power type")
+                                .size(palette.text_size - 1.0)
+                                .color(color(palette.dim_text)),
+                        )
+                        .padding(iced::Padding::new(0.0).top(8)),
+                    )
+                    .extend(Setting::POWER.into_iter().map(card));
             }
             cards.into()
         }

@@ -26,6 +26,8 @@ pub struct Config {
     pub ui: UiConfig,
     /// Estela del cursor (plugin «Estela del cursor»).
     pub cursor_trail: CursorTrailConfig,
+    /// Partículas al escribir (plugin «Power type»).
+    pub power_type: PowerTypeConfig,
     /// Atajos de teclado: identificador de acción → combinación
     /// (`"ctrl+shift+t"`; `""` o `"none"` la dejan sin atajo).
     pub keybindings: BTreeMap<String, String>,
@@ -58,6 +60,7 @@ impl Default for Config {
             tabs: TabsConfig::default(),
             ui: UiConfig::default(),
             cursor_trail: CursorTrailConfig::default(),
+            power_type: PowerTypeConfig::default(),
             keybindings: BTreeMap::new(),
             scrollback: 10_000,
             renderer: Renderer::default(),
@@ -180,6 +183,31 @@ impl Default for CursorTrailConfig {
             threshold: 2.0,
             opacity: 30.0,
             length: 40.0,
+        }
+    }
+}
+
+/// Partículas que suelta cada tecla escrita.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PowerTypeConfig {
+    /// Partículas por tecla.
+    pub count: f32,
+    /// Tiempo de vida de cada partícula, en milisegundos.
+    pub life: f32,
+    /// Tamaño de cada partícula, en píxeles.
+    pub size: f32,
+    /// Fuerza de la explosión, en % de la velocidad base.
+    pub force: f32,
+}
+
+impl Default for PowerTypeConfig {
+    fn default() -> Self {
+        Self {
+            count: 10.0,
+            life: 600.0,
+            size: 3.0,
+            force: 100.0,
         }
     }
 }
@@ -361,6 +389,13 @@ mod tests {
     }
 
     #[test]
+    fn parsea_power_type() {
+        let config = Config::from_toml("[power_type]\ncount = 20.0").unwrap();
+        assert_eq!(config.power_type.count, 20.0);
+        assert_eq!(config.power_type.life, 600.0);
+    }
+
+    #[test]
     fn parsea_el_renderizador() {
         let gpu = Config::from_toml("renderer = \"gpu\"").unwrap();
         assert_eq!(gpu.renderer, Renderer::Gpu);
@@ -376,7 +411,10 @@ mod tests {
     #[test]
     fn el_ejemplo_del_readme_es_valido() {
         let readme = include_str!("../README.md");
-        let start = readme.find("```toml\n").expect("bloque toml en el README") + 8;
+        let start = readme
+            .find("\n```toml\n")
+            .expect("bloque toml en el README")
+            + 9;
         let end = start + readme[start..].find("```").expect("cierre del bloque");
         let config = Config::from_toml(&readme[start..end]).unwrap();
         assert_eq!(config.colors, ColorScheme::default());
@@ -384,6 +422,7 @@ mod tests {
         assert_eq!(config.sidebar, SidebarConfig::default());
         assert_eq!(config.tabs, TabsConfig::default());
         assert_eq!(config.ui, UiConfig::default());
+        assert_eq!(config.power_type, PowerTypeConfig::default());
         assert_eq!(
             config.keybindings.get("new_tab").map(String::as_str),
             Some("ctrl+shift+t")

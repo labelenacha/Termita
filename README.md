@@ -55,6 +55,7 @@ Termita es un emulador de terminal de uso personal, escrito en Rust.
   - [x] Plugin «Fuentes» (activo por defecto): pestaña «Fuentes» del panel derecho con las fuentes monoespaciadas instaladas, cada una escrita en su propio estilo; un clic cambia la fuente de todas las ventanas sin reiniciar las sesiones y se recuerda entre arranques.
   - [x] Plugin «Enlaces» (activo por defecto): con `Ctrl` pulsado, las URL escritas en el terminal (`http`, `https`, `ftp`, `file`, `mailto`, también partidas en varias filas) y los hipervínculos OSC 8 se subrayan al pasar el ratón; `Ctrl` + clic los abre con `xdg-open`.
   - [x] Plugin «Estela del cursor» (inactivo por defecto): cuando el cursor salta más de 2 celdas deja una estela que lo alcanza y se desvanece, como el `cursor_trail` de Kitty. Duración, salto mínimo, opacidad y longitud máxima se ajustan en Configuración → Apariencia (o en `[cursor_trail]` de `config.toml`).
+  - [x] Plugin «Power type» (inactivo por defecto): cada tecla escrita suelta una explosión de partículas en la celda del cursor, del color del cursor del tema. Partículas por tecla, tiempo de vida, tamaño y fuerza se ajustan en Configuración → Apariencia (o en `[power_type]` de `config.toml`).
 - [ ] Plugins iniciales básicos:
   - [x] Temas (colores, fuentes).
   - [ ] Ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
@@ -229,6 +230,12 @@ duration = 180.0             # ms que tarda en desaparecer (50–1000)
 threshold = 2.0              # celdas que tiene que saltar el cursor (0–20)
 opacity = 30.0               # % de opacidad junto al cursor (5–100)
 length = 40.0                # longitud máxima en celdas (2–200)
+
+[power_type]                 # plugin «Power type»
+count = 10.0                 # partículas por tecla (1–40)
+life = 600.0                 # ms que vive cada partícula (100–2000)
+size = 3.0                   # tamaño de cada partícula en px (1–8)
+force = 100.0                # fuerza de la explosión en % (10–300)
 
 [keybindings]                # "" o "none" dejan la acción sin atajo
 new_tab = "ctrl+shift+t"

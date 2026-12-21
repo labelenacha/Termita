@@ -845,6 +845,7 @@ impl Termita {
                     keymap: &self.keymap,
                     capturing: state.capturing,
                     trail: self.plugins.is_enabled(Plugin::CursorTrail),
+                    power: self.plugins.is_enabled(Plugin::PowerType),
                 },
                 &self.colors,
                 ui_text,
@@ -1267,7 +1268,7 @@ impl Termita {
                 }
             }
             Plugin::Links => self.hovered_link = None,
-            Plugin::CursorTrail => {}
+            Plugin::CursorTrail | Plugin::PowerType => {}
             Plugin::BlockStyles => {
                 self.apply_block_style();
                 if !enabled {

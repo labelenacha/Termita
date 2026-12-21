@@ -42,10 +42,12 @@ pub enum Plugin {
     Links,
     /// Estela del cursor al saltar varias celdas (como `cursor_trail` de Kitty).
     CursorTrail,
+    /// Explosión de partículas en el cursor con cada tecla escrita.
+    PowerType,
 }
 
 impl Plugin {
-    pub const ALL: [Plugin; 7] = [
+    pub const ALL: [Plugin; 8] = [
         Plugin::Folders,
         Plugin::History,
         Plugin::Themes,
@@ -53,6 +55,7 @@ impl Plugin {
         Plugin::BlockStyles,
         Plugin::Links,
         Plugin::CursorTrail,
+        Plugin::PowerType,
     ];
 
     /// Identificador estable, el que se usa en `plugins.toml`.
@@ -65,6 +68,7 @@ impl Plugin {
             Plugin::BlockStyles => "block_styles",
             Plugin::Links => "links",
             Plugin::CursorTrail => "cursor_trail",
+            Plugin::PowerType => "power_type",
         }
     }
 
@@ -77,6 +81,7 @@ impl Plugin {
             Plugin::BlockStyles => "Estilos de bloques",
             Plugin::Links => "Enlaces",
             Plugin::CursorTrail => "Estela del cursor",
+            Plugin::PowerType => "Power type",
         }
     }
 
@@ -100,6 +105,7 @@ impl Plugin {
             Plugin::Links => {
                 "Ctrl + clic abre las URL y los hipervínculos del terminal; con Ctrl se subrayan."
             }
+            Plugin::PowerType => "Cada tecla escrita suelta una explosión de partículas.",
             Plugin::CursorTrail => {
                 "Cuando el cursor salta varias celdas deja una estela que se desvanece."
             }
@@ -115,7 +121,7 @@ impl Plugin {
             | Plugin::Fonts
             | Plugin::BlockStyles
             | Plugin::Links => true,
-            Plugin::CursorTrail => false,
+            Plugin::CursorTrail | Plugin::PowerType => false,
         }
     }
 }
@@ -357,6 +363,13 @@ mod tests {
         assert!(!PluginStates::default().is_enabled(Plugin::CursorTrail));
         let states = PluginStates::from_toml("[enabled]\ncursor_trail = true\n").unwrap();
         assert!(states.is_enabled(Plugin::CursorTrail));
+    }
+
+    #[test]
+    fn power_type_inactivo_por_defecto() {
+        assert!(!PluginStates::default().is_enabled(Plugin::PowerType));
+        let states = PluginStates::from_toml("[enabled]\npower_type = true\n").unwrap();
+        assert!(states.is_enabled(Plugin::PowerType));
     }
 
     #[test]
