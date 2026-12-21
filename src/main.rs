@@ -13,6 +13,7 @@ mod keybindings;
 mod links;
 mod plugin_panel;
 mod plugins;
+mod power_type;
 mod session;
 mod settings;
 mod settings_panel;
