@@ -1,5 +1,6 @@
 //! Termita: emulador de terminal de uso personal.
 
+mod about;
 mod app;
 mod block_styles;
 mod blocks;

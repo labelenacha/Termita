@@ -192,6 +192,10 @@ Los plugins vienen incluidos y se activan o desactivan en el panel **Plugins**.
 | Estela del cursor | Estela cuando el cursor da un salto | No |
 | Power type | Partículas al escribir | No |
 
+### Acerca de Termita
+
+Flecha del extremo derecho de la barra → **Acerca de Termita**: diálogo con el logo, la versión y la licencia. `Escape`, **Cerrar** o un clic fuera lo cierran.
+
 ## Configuración
 
 La forma más sencilla de ajustar Termita es el panel de configuración (`Ctrl+,`). En **Apariencia** se cambian los tamaños y márgenes, y en **Atajos**, las combinaciones de teclas. El botón `↺` recupera el valor de `config.toml`.
@@ -287,7 +291,7 @@ Los temas y estilos propios aparecen en el panel **Plugins** junto a los incorpo
 
 ### Temas
 
-Incluye Predeterminado, Nord, Gruvbox oscuro y Solarized claro. Para añadir uno, crea un archivo `.toml` en `~/.config/termita/themes/` con los mismos campos que `[colors]`; los que falten toman su valor predeterminado:
+Incluye Predeterminado, Nord, Gruvbox oscuro y Solarized claro. El buscador de la pestaña **Temas** filtra la lista por nombre. Para añadir uno, crea un archivo `.toml` en `~/.config/termita/themes/` con los mismos campos que `[colors]`; los que falten toman su valor predeterminado:
 
 ```toml
 name = "Mi tema"          # opcional; si falta, el nombre del archivo

@@ -7,9 +7,10 @@
 //! «Fuentes» añade su propia pestaña, con las fuentes monoespaciadas
 //! instaladas escritas en su propio estilo, y «Estilos de bloques» la suya,
 //! «Bloques», con una muestra de cada diseño de los bloques de comandos.
+//! «Temas» lleva encima un buscador por nombre.
 
 use iced::widget::text::Shaping;
-use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
@@ -19,7 +20,7 @@ use crate::fonts;
 use crate::plugins::{Plugin, PluginStates};
 use crate::sidebar::{Palette, row_style};
 use crate::terminal_view::color;
-use crate::themes::{ThemeEntry, ThemeId};
+use crate::themes::{self, ThemeEntry, ThemeId};
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
@@ -55,6 +56,8 @@ pub struct PanelContent<'a> {
     pub themes_enabled: bool,
     pub states: &'a PluginStates,
     pub themes: &'a [ThemeEntry],
+    /// Texto del buscador de temas.
+    pub theme_query: &'a str,
     pub active_theme: ThemeId,
     /// ¿Está activo el plugin «Fuentes» (y por tanto su pestaña)?
     pub fonts_enabled: bool,
@@ -82,6 +85,7 @@ pub fn view<'a>(
         themes_enabled,
         states,
         themes,
+        theme_query,
         active_theme,
         fonts_enabled,
         fonts,
@@ -150,10 +154,23 @@ pub fn view<'a>(
             column![].extend(cards).spacing(6).padding([0, 8]).into()
         }
         PanelTab::Themes => {
-            let rows = themes
+            let mut rows = themes
                 .iter()
-                .map(|entry| theme_row(entry, *entry.id() == active_theme, palette));
-            column![].extend(rows).spacing(2).padding([0, 8]).into()
+                .filter(|entry| themes::name_matches(entry.name(), theme_query))
+                .map(|entry| theme_row(entry, *entry.id() == active_theme, palette))
+                .peekable();
+            if rows.peek().is_none() {
+                container(
+                    text("Ningún tema coincide")
+                        .size(palette.text_size)
+                        .shaping(Shaping::Advanced)
+                        .color(color(palette.dim_text)),
+                )
+                .padding([6, 16])
+                .into()
+            } else {
+                column![].extend(rows).spacing(2).padding([0, 8]).into()
+            }
         }
         PanelTab::Fonts => font_list(fonts, active_font, default_font, palette),
         PanelTab::BlockStyles => {
@@ -164,13 +181,51 @@ pub fn view<'a>(
         }
     };
 
-    container(column![header, scrollable(list).width(Fill).height(Fill)])
-        .width(Length::Fixed(palette.scale(WIDTH)))
-        .height(Fill)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(palette.background))),
-            ..container::Style::default()
-        })
+    let search = (tab == PanelTab::Themes).then(|| theme_search(window, theme_query, palette));
+    container(column![
+        header,
+        search,
+        scrollable(list).width(Fill).height(Fill)
+    ])
+    .width(Length::Fixed(palette.scale(WIDTH)))
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(color(palette.background))),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// Identificador del buscador de temas de una ventana (para saber si tiene el
+/// foco del teclado).
+pub fn theme_search_id(window: window::Id) -> iced::widget::Id {
+    iced::widget::Id::from(format!("theme-search-{window}"))
+}
+
+/// Buscador de la pestaña «Temas».
+fn theme_search<'a>(window: window::Id, query: &str, palette: Palette) -> Element<'a, Message> {
+    let input = text_input("Buscar tema…", query)
+        .id(theme_search_id(window))
+        .on_input(move |query| Message::ThemeQueryChanged(window, query))
+        .size(palette.text_size)
+        .padding([4, 8])
+        .style(move |_theme, status| text_input::Style {
+            background: Background::Color(color(palette.hover)),
+            border: Border {
+                color: color(match status {
+                    text_input::Status::Focused { .. } => palette.accent,
+                    _ => palette.hover,
+                }),
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            icon: color(palette.dim_text),
+            placeholder: color(palette.dim_text),
+            value: color(palette.text),
+            selection: color(palette.selected),
+        });
+    container(input)
+        .padding(iced::Padding::new(8.0).top(2))
         .into()
 }
 

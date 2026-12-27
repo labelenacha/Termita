@@ -542,11 +542,7 @@ pub fn context_menu<'a>(
                 width: 1.0,
                 radius: 5.0.into(),
             },
-            shadow: iced::Shadow {
-                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-                offset: iced::Vector::new(0.0, 3.0),
-                blur_radius: 10.0,
-            },
+            // Sin sombra: iced la repinta sin recortar por software (ver `about.rs`).
             ..container::Style::default()
         })
         .into()

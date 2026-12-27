@@ -19,6 +19,7 @@ use iced::mouse::{self, ScrollDelta};
 use iced::widget::{column, container, mouse_area, pin, row, stack};
 use iced::{Element, Event, Fill, Point, Size, Subscription, Task, Theme, window};
 
+use crate::about;
 use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
 use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
@@ -114,10 +115,17 @@ struct WindowState {
     menu: Option<(PathBuf, Point)>,
     /// ¿Está desplegado el menú de Termita (flecha de la barra)?
     app_menu: bool,
+    /// ¿Está abierto el diálogo «Acerca de Termita»?
+    about: bool,
     /// ¿Está abierto el panel derecho de plugins?
     plugin_panel: bool,
     /// Pestaña elegida del panel derecho.
     plugin_panel_tab: PanelTab,
+    /// Texto del buscador de temas.
+    theme_query: String,
+    /// ¿Tiene el buscador de temas el foco del teclado? Entonces las teclas
+    /// no llegan al terminal.
+    theme_search_focused: bool,
     /// ¿Está abierto el panel derecho de configuración?
     settings_panel: bool,
     /// Pestaña elegida del panel de configuración.
@@ -141,8 +149,11 @@ impl WindowState {
             sidebar_cursor: Point::ORIGIN,
             menu: None,
             app_menu: false,
+            about: false,
             plugin_panel: false,
             plugin_panel_tab: PanelTab::Plugins,
+            theme_query: String::new(),
+            theme_search_focused: false,
             settings_panel: false,
             settings_tab: SettingsTab::Appearance,
             capturing: None,
@@ -181,6 +192,8 @@ pub enum Message {
         text: Option<String>,
         /// La tecla como combinación de atajo, si puede serlo.
         combo: Option<KeyCombo>,
+        /// ¿La usó ya un widget de la interfaz?
+        captured: bool,
     },
     Wheel(window::Id, ScrollDelta),
     /// El área del terminal de una sesión cambió de tamaño.
@@ -244,6 +257,11 @@ pub enum Message {
     PluginPanelTabSelected(window::Id, PanelTab),
     /// Volver a leer los temas de su carpeta.
     RefreshThemes,
+    ThemeQueryChanged(window::Id, String),
+    /// Clic izquierdo en la ventana: el buscador de temas pudo ganar o perder
+    /// el foco.
+    MousePressed(window::Id),
+    ThemeSearchFocused(window::Id, bool),
     /// Aplica un tema a todas las ventanas.
     ApplyTheme(ThemeId),
     /// Cambia la fuente de todas las ventanas; `None` es la predeterminada.
@@ -371,9 +389,24 @@ impl Termita {
             Message::KeyPressed {
                 window,
                 key,
+                captured: true,
+                ..
+            } => {
+                // La tecla ya la usó un widget (el buscador de temas), que
+                // con Escape además suelta el foco.
+                if key.as_ref() == Key::Named(Named::Escape)
+                    && let Some(state) = self.windows.get_mut(&window)
+                {
+                    state.theme_search_focused = false;
+                }
+            }
+            Message::KeyPressed {
+                window,
+                key,
                 modifiers,
                 text,
                 combo,
+                captured: false,
             } => return self.handle_key(window, &key, modifiers, text.as_deref(), combo),
             Message::Wheel(window, delta) => {
                 let lines = match delta {
@@ -583,6 +616,7 @@ impl Termita {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
                     state.app_menu = false;
+                    state.about = false;
                 }
             }
             Message::ToggleAppMenu(window) => {
@@ -594,14 +628,12 @@ impl Termita {
             Message::AppMenuSelected(window, item) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.app_menu = false;
+                    state.about = item == MenuItem::About;
                 }
                 match item {
                     MenuItem::Plugins => self.open_right_panel(window, RightPanel::Plugins),
                     MenuItem::Settings => self.open_right_panel(window, RightPanel::Settings),
-                    // La vista «Acerca de» todavía no existe.
-                    MenuItem::About => {
-                        tracing::info!("menú: «{}» aún no está implementado", item.label());
-                    }
+                    MenuItem::About => {}
                 }
             }
             Message::TogglePluginPanel(window) => {
@@ -668,6 +700,28 @@ impl Termita {
                 }
             }
             Message::RefreshThemes => self.refresh_themes(),
+            Message::ThemeQueryChanged(window, query) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.theme_query = query;
+                }
+            }
+            Message::MousePressed(window) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    // Si el buscador no está en pantalla, no hay respuesta.
+                    state.theme_search_focused = false;
+                    if state.plugin_panel {
+                        return iced::widget::operation::is_focused(plugin_panel::theme_search_id(
+                            window,
+                        ))
+                        .map(move |focused| Message::ThemeSearchFocused(window, focused));
+                    }
+                }
+            }
+            Message::ThemeSearchFocused(window, focused) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.theme_search_focused = focused;
+                }
+            }
             Message::ApplyTheme(id) => {
                 if let Some(theme) = themes::find(&self.themes, &id) {
                     self.colors = theme.colors.clone();
@@ -851,6 +905,7 @@ impl Termita {
                     themes_enabled,
                     states: &self.plugins,
                     themes: &self.themes,
+                    theme_query: &state.theme_query,
                     active_theme,
                     fonts_enabled,
                     fonts: &self.fonts,
@@ -900,11 +955,19 @@ impl Termita {
             }),
             None => None,
         };
-        match menu {
+        let overlay: Option<Element<'_, Message>> = match menu {
             Some((menu, position)) => {
-                let menu = pin(menu).position(position).width(Fill).height(Fill);
-                // Una capa que cubre la ventana: un clic fuera del menú lo cierra.
-                let layer = mouse_area(menu)
+                Some(pin(menu).position(position).width(Fill).height(Fill).into())
+            }
+            None => state
+                .filter(|state| state.about)
+                .map(|_| about::view(window, &self.colors, ui_text)),
+        };
+        match overlay {
+            Some(overlay) => {
+                // Una capa que cubre la ventana: un clic fuera del menú o del
+                // diálogo lo cierra.
+                let layer = mouse_area(overlay)
                     .on_press(Message::CloseMenu(window))
                     .on_right_press(Message::CloseMenu(window))
                     .on_middle_press(Message::CloseMenu(window));
@@ -928,7 +991,11 @@ impl Termita {
                 key,
                 modifiers,
                 text: text.map(|t| t.to_string()),
+                captured: status == iced::event::Status::Captured,
             }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some(Message::MousePressed(window))
+            }
             // Si otro widget (la lista del panel lateral) ya usó la rueda, el
             // terminal no se desplaza.
             Event::Mouse(mouse::Event::WheelScrolled { delta })
@@ -995,11 +1062,13 @@ impl Termita {
         combo: Option<KeyCombo>,
     ) -> Task<Message> {
         if let Some(state) = self.windows.get_mut(&window) {
-            // Con un menú abierto, Escape lo cierra.
-            if (state.menu.is_some() || state.app_menu) && key.as_ref() == Key::Named(Named::Escape)
+            // Con un menú o el diálogo «Acerca de» abierto, Escape lo cierra.
+            if (state.menu.is_some() || state.app_menu || state.about)
+                && key.as_ref() == Key::Named(Named::Escape)
             {
                 state.menu = None;
                 state.app_menu = false;
+                state.about = false;
                 return Task::none();
             }
             // El panel de configuración espera un atajo nuevo: la tecla no
@@ -1013,7 +1082,8 @@ impl Termita {
             .as_ref()
             .and_then(|combo| self.keymap.action_for(combo))
         {
-            return self.run_action(window, action);
+            let release = self.release_theme_search();
+            return Task::batch([release, self.run_action(window, action)]);
         }
 
         // Atajos fijos (no reasignables).
@@ -1035,6 +1105,16 @@ impl Termita {
             _ => {}
         }
 
+        // Enter, Tab o Ctrl+D no los usa el buscador, pero tampoco son para la
+        // shell mientras se escribe en él.
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|state| state.theme_search_focused)
+        {
+            return Task::none();
+        }
+
         let Some(tab) = self.active_tab(window) else {
             return Task::none();
         };
@@ -1051,6 +1131,20 @@ impl Termita {
             tab.session.write(bytes);
         }
         Task::none()
+    }
+
+    /// Devuelve el teclado al terminal si lo tenía un buscador de temas.
+    fn release_theme_search(&mut self) -> Task<Message> {
+        let mut focused = false;
+        for state in self.windows.values_mut() {
+            focused |= std::mem::take(&mut state.theme_search_focused);
+        }
+        if focused {
+            // Enfocar un identificador que no existe quita el foco a todos.
+            iced::widget::operation::focus(iced::widget::Id::unique())
+        } else {
+            Task::none()
+        }
     }
 
     /// Ejecuta la acción de un atajo en una ventana.
@@ -1337,6 +1431,7 @@ impl Termita {
         for state in self.windows.values_mut() {
             if state.plugin_panel_tab == tab {
                 state.plugin_panel_tab = PanelTab::Plugins;
+                state.theme_search_focused = false;
             }
         }
     }

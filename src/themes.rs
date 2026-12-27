@@ -261,6 +261,16 @@ pub fn load_all(default_colors: &ColorScheme, dir: Option<&Path>) -> Vec<ThemeEn
     entries
 }
 
+/// ¿Contiene el nombre todas las palabras buscadas, en cualquier orden y sin
+/// distinguir mayúsculas? Una búsqueda vacía coincide con todo.
+pub fn name_matches(name: &str, query: &str) -> bool {
+    let name = name.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| name.contains(word))
+}
+
 /// Busca un tema válido por su identificador.
 pub fn find<'a>(entries: &'a [ThemeEntry], id: &ThemeId) -> Option<&'a Theme> {
     entries.iter().find_map(|entry| match entry {
@@ -347,6 +357,13 @@ mod tests {
         );
         let err = parse_theme_file("a.toml", "otro = 1").unwrap_err();
         assert!(!format!("{err:#}").contains('\n'), "{err:#}");
+    }
+
+    #[test]
+    fn busca_por_palabras_sin_distinguir_mayusculas() {
+        assert!(name_matches("Gruvbox Material Dark", "dark GRUV"));
+        assert!(name_matches("Nord", "  "));
+        assert!(!name_matches("Gruvbox Light", "gruvbox dark"));
     }
 
     #[test]
