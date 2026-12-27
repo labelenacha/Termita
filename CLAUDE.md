@@ -92,5 +92,5 @@ cargo fmt            # formatear
 - Código formateado con `cargo fmt` y sin warnings de `cargo clippy`.
 - Evitar `unwrap()`/`expect()` en código de producción; propagar errores (p. ej. con `anyhow`).
 - Tests unitarios para la lógica que no depende de la ventana (parsing, estado del terminal, árbol de carpetas, carga de plugins).
-- Mantener actualizados `HITOS.md` y la hoja de ruta del `README.md` al completar tareas de un hito.
+- Mantener actualizado `HITOS.md` al completar tareas de un hito. El `README.md` es para usuarios: documenta ahí las funciones nuevas, sin mencionar hitos.
 - Commits: no añadir la línea `Co-Authored-By` (ni ninguna otra atribución a Claude) en los mensajes de commit ni en los PR.
