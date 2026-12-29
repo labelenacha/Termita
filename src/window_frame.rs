@@ -14,18 +14,21 @@ use iced::widget::canvas::{self, Action, Canvas, Frame, Geometry, Path, Program,
 use iced::widget::{button, container, row};
 use iced::window::{self, Direction};
 use iced::{
-    Alignment, Background, Border, Element, Event, Fill, Length, Point, Rectangle, Renderer, Size,
-    Theme, border, mouse,
+    Alignment, Background, Border, Element, Event, Fill, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, mouse,
 };
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
 use crate::terminal_view::color;
 
-/// Ancho de cada botón de la ventana.
-const CONTROL_WIDTH: f32 = 40.0;
+/// Tamaño de cada botón de la ventana, como el de la flecha del menú. Al pasar
+/// el ratón no debe llegar al terminal (la barra mide al menos 24 px).
+const CONTROL_SIZE: Size = Size::new(28.0, 22.0);
+/// Separación entre los botones y tras el último.
+const CONTROL_GAP: f32 = 4.0;
 /// Ancho total de los botones de la ventana.
-pub const CONTROLS_WIDTH: f32 = CONTROL_WIDTH * 3.0;
+pub const CONTROLS_WIDTH: f32 = (CONTROL_SIZE.width + CONTROL_GAP) * 3.0;
 /// Lado del icono de cada botón.
 const ICON_SIZE: f32 = 10.0;
 /// Grosor de la franja que redimensiona la ventana.
@@ -39,7 +42,7 @@ const DRAG_THRESHOLD: f32 = 4.0;
 /// Margen máximo entre el borde de la ventana y su contenido.
 const MAX_MARGIN: f32 = 40.0;
 /// Radio de los botones de la ventana.
-const CONTROL_RADIUS: f32 = 6.0;
+const CONTROL_RADIUS: f32 = 4.0;
 /// Radio máximo de las esquinas de la ventana.
 const MAX_CORNER_RADIUS: f32 = 24.0;
 
@@ -85,14 +88,13 @@ pub enum FrameAction {
 
 // --- Botones ----------------------------------------------------------------
 
-/// Botones de minimizar, maximizar/restaurar y cerrar. `corner_radius`
-/// es el radio de la esquina de la ventana si el de cerrar la toca (sin margen).
+/// Botones de minimizar, maximizar/restaurar y cerrar, centrados en
+/// el alto de la barra.
 pub fn controls<'a>(
     window: window::Id,
     maximized: bool,
     scheme: &ColorScheme,
     bar: Rgb,
-    corner_radius: f32,
 ) -> Element<'a, Message> {
     let maximize = if maximized {
         Icon::Restore
@@ -102,22 +104,8 @@ pub fn controls<'a>(
     let hover = scheme.foreground.mix(bar, 0.8);
     let icon = scheme.foreground.mix(scheme.background, 0.25);
     row![
-        control(
-            window,
-            Icon::Minimize,
-            FrameAction::Minimize,
-            icon,
-            hover,
-            CONTROL_RADIUS,
-        ),
-        control(
-            window,
-            maximize,
-            FrameAction::ToggleMaximize,
-            icon,
-            hover,
-            CONTROL_RADIUS,
-        ),
+        control(window, Icon::Minimize, FrameAction::Minimize, icon, hover,),
+        control(window, maximize, FrameAction::ToggleMaximize, icon, hover,),
         control(
             window,
             Icon::Close,
@@ -125,10 +113,12 @@ pub fn controls<'a>(
             icon,
             // El rojo del tema.
             scheme.normal[1],
-            corner_radius.max(CONTROL_RADIUS),
         ),
     ]
+    .spacing(CONTROL_GAP)
+    .padding(Padding::ZERO.right(CONTROL_GAP))
     .height(Fill)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -138,8 +128,6 @@ fn control<'a>(
     action: FrameAction,
     icon_color: Rgb,
     hover: Rgb,
-    // Radio de la esquina superior derecha; las demás usan `CONTROL_RADIUS`.
-    top_right: f32,
 ) -> Element<'a, Message> {
     let icon = Canvas::new(ControlIcon {
         icon,
@@ -154,15 +142,15 @@ fn control<'a>(
             .align_x(Alignment::Center)
             .align_y(Alignment::Center),
     )
-    .width(CONTROL_WIDTH)
-    .height(Fill)
+    .width(CONTROL_SIZE.width)
+    .height(CONTROL_SIZE.height)
     .padding(0)
     .on_press(Message::Frame(window, action))
     .style(move |_theme, status| button::Style {
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
             .then(|| Background::Color(color(hover))),
         border: Border {
-            radius: border::radius(CONTROL_RADIUS).top_right(top_right),
+            radius: CONTROL_RADIUS.into(),
             ..Border::default()
         },
         ..button::Style::default()

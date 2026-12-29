@@ -1075,6 +1075,10 @@ impl Termita {
             ));
         }
 
+        let body = stack![body, tab_bar::panel_fillets(join, &self.colors)]
+            .width(Fill)
+            .height(Fill);
+
         // Un fondo bajo toda la ventana: pinta el margen y evita que, con escalas
         // fraccionarias, se vea el escritorio por las juntas de las partes.
         let frame = terminal_view::color(tab_bar::frame_color(&self.colors));

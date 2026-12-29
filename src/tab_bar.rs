@@ -107,6 +107,13 @@ const JOIN_RADIUS: f32 = 10.0;
 pub struct TerminalJoin {
     /// Bordes de la pestaña activa.
     tab: (f32, f32),
+    /// Bordes del terminal.
+    terminal: (f32, f32),
+    /// Radio de las esquinas inferiores de la pestaña, si asoman sobre un panel.
+    tab_corners: (f32, f32),
+    /// Radio de la curva entre la parte de la pestaña que asoma sobre un panel y
+    /// el lado del terminal.
+    fillet: (f32, f32),
     /// Radio de la curva que ensancha la pestaña hacia el terminal, a cada lado
     /// (0 si a ese lado no hay terminal debajo).
     flare: (f32, f32),
@@ -146,20 +153,46 @@ impl TerminalJoin {
         };
         // Si la pestaña no está sobre el terminal (cae sobre un panel), no hay
         // unión y las esquinas van enteras.
-        let (left, right) = if tab.1 <= terminal.0 || tab.0 >= terminal.1 {
-            ((0.0, JOIN_RADIUS), (0.0, JOIN_RADIUS))
-        } else {
-            (split(tab.0 - terminal.0), split(terminal.1 - tab.1))
-        };
+        const APART: (f32, f32) = (0.0, JOIN_RADIUS);
+        let apart = tab.1 <= terminal.0 || tab.0 >= terminal.1;
+        let side = |gap: f32| if apart { APART } else { split(gap) };
+        // Hueco positivo: el terminal sobresale de la pestaña. Negativo: la
+        // pestaña asoma sobre el panel, y se reparte igual al otro lado.
+        let gaps = (tab.0 - terminal.0, terminal.1 - tab.1);
+        let (left, right) = (side(gaps.0), side(gaps.1));
+        let (over_left, over_right) = (side(-gaps.0), side(-gaps.1));
         Self {
             tab,
+            terminal,
+            fillet: (over_left.0, over_right.0),
+            tab_corners: (over_left.1, over_right.1),
             flare: (left.0, right.0),
             corners: (left.1, right.1),
         }
     }
 }
 
-/// Dibuja las curvas que unen la pestaña activa con el terminal.
+/// Rellena una esquina interior con una curva: `corner` es el vértice y el relleno
+/// se extiende `radius` px en horizontal (hacia `dx`) y en vertical (hacia `dy`).
+fn fill_corner(frame: &mut Frame, corner: Point, dx: f32, dy: f32, radius: f32, fill: Rgb) {
+    if radius <= 0.0 {
+        return;
+    }
+    // Un cuarto de círculo con una curva de Bézier.
+    let handle = radius * (1.0 - 0.5523);
+    let at = |x: f32, y: f32| Point::new(corner.x + dx * x, corner.y + dy * y);
+    let path = Path::new(|path| {
+        path.move_to(at(radius, 0.0));
+        path.bezier_curve_to(at(handle, 0.0), at(0.0, handle), at(0.0, radius));
+        // Se mete 1 px en la superficie vecina para no dejar junta.
+        path.line_to(at(-1.0, radius));
+        path.line_to(at(-1.0, 0.0));
+        path.close();
+    });
+    frame.fill(&path, color(fill));
+}
+
+/// Dibuja en la barra las curvas que ensanchan la pestaña activa hacia el terminal.
 struct Flares {
     join: TerminalJoin,
     color: Rgb,
@@ -177,32 +210,57 @@ impl<M> Program<M> for Flares {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let bottom = bounds.height;
-        // Lado de la pestaña, hacia dónde se abre la curva y su radio.
-        for (edge, outwards, radius) in [
-            (self.join.tab.0, -1.0, self.join.flare.0),
-            (self.join.tab.1, 1.0, self.join.flare.1),
-        ] {
-            if radius <= 0.0 {
-                continue;
-            }
+        let TerminalJoin { tab, flare, .. } = self.join;
+        for (edge, dx, radius) in [(tab.0, -1.0, flare.0), (tab.1, 1.0, flare.1)] {
             // El lienzo empieza tras el margen de la barra.
-            let edge = edge - BAR_PADDING;
-            // Un cuarto de círculo con una curva de Bézier.
-            let handle = radius * (1.0 - 0.5523);
-            let path = Path::new(|path| {
-                path.move_to(Point::new(edge + outwards * radius, bottom));
-                path.bezier_curve_to(
-                    Point::new(edge + outwards * handle, bottom),
-                    Point::new(edge, bottom - handle),
-                    Point::new(edge, bottom - radius),
-                );
-                // Se mete 1 px en la pestaña para no dejar junta.
-                path.line_to(Point::new(edge - outwards, bottom - radius));
-                path.line_to(Point::new(edge - outwards, bottom));
-                path.close();
-            });
-            frame.fill(&path, color(self.color));
+            let corner = Point::new(edge - BAR_PADDING, bounds.height);
+            fill_corner(&mut frame, corner, dx, -1.0, radius, self.color);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Capa sobre los paneles y el terminal con las curvas que unen este a una
+/// pestaña que asoma por encima de un panel.
+pub fn panel_fillets<'a>(join: TerminalJoin, scheme: &ColorScheme) -> Element<'a, Message> {
+    canvas::Canvas::new(PanelFillets {
+        join,
+        color: scheme.background,
+    })
+    .width(Fill)
+    .height(JOIN_RADIUS)
+    .into()
+}
+
+struct PanelFillets {
+    join: TerminalJoin,
+    color: Rgb,
+}
+
+impl<M> Program<M> for PanelFillets {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let TerminalJoin {
+            terminal, fillet, ..
+        } = self.join;
+        for (edge, dx, radius) in [(terminal.0, -1.0, fillet.0), (terminal.1, 1.0, fillet.1)] {
+            fill_corner(
+                &mut frame,
+                Point::new(edge, 0.0),
+                dx,
+                1.0,
+                radius,
+                self.color,
+            );
         }
         vec![frame.into_geometry()]
     }
@@ -284,7 +342,13 @@ pub fn view<'a>(
         );
     }
     for (index, tab) in tabs.into_iter().enumerate() {
-        bar = bar.push(tab_view(window, tab, index == active, size, palette));
+        bar = bar.push(tab_view(
+            window,
+            tab,
+            (index == active).then_some(join.tab_corners),
+            size,
+            palette,
+        ));
     }
 
     let new_tab = button(
@@ -341,7 +405,7 @@ pub fn view<'a>(
             .height(Fill)
             .padding(iced::Padding::ZERO.right(BAR_PADDING))
             .align_y(Alignment::Center),
-        window_frame::controls(window, maximized, scheme, palette.bar, corner_radius),
+        window_frame::controls(window, maximized, scheme, palette.bar),
     ]
     .height(Fill);
 
@@ -363,10 +427,13 @@ pub fn view<'a>(
 fn tab_view<'a>(
     window: window::Id,
     tab: TabLabel,
-    is_active: bool,
+    // Radio de sus esquinas inferiores si es la activa; `None` si no lo es.
+    active: Option<(f32, f32)>,
     size: TabSize,
     palette: Palette,
 ) -> Element<'a, Message> {
+    let is_active = active.is_some();
+    let bottom = active.unwrap_or_default();
     let text_color = if is_active {
         palette.text
     } else {
@@ -407,7 +474,9 @@ fn tab_view<'a>(
                 palette.inactive
             }))),
             border: Border {
-                radius: iced::border::top(TAB_RADIUS),
+                radius: iced::border::top(TAB_RADIUS)
+                    .bottom_left(bottom.0)
+                    .bottom_right(bottom.1),
                 ..Border::default()
             },
             ..container::Style::default()
@@ -565,12 +634,18 @@ mod tests {
 
     #[test]
     fn con_el_panel_abierto_depende_de_donde_caiga_la_pestana() {
-        // A caballo entre el panel y el terminal: sin esquina ni curva a la izquierda.
+        // A caballo entre el panel y el terminal: la curva va bajo la pestaña,
+        // que redondea la esquina que asoma.
         let join = TerminalJoin::new(0, true, SIZE, (260.0, 944.0), 944.0);
         assert_eq!((join.flare.0, join.corners.0), (0.0, 0.0));
+        assert_eq!((join.fillet, join.tab_corners), ((R, 0.0), (R, 0.0)));
+        // Si asoma poco, la curva se ajusta a lo que hay.
+        let join = TerminalJoin::new(0, true, SIZE, (47.0, 944.0), 944.0);
+        assert_eq!((join.fillet.0, join.tab_corners.0), (4.0, 0.0));
         // Entera sobre el panel: el terminal conserva sus dos esquinas.
         let join = TerminalJoin::new(0, true, SIZE, (300.0, 944.0), 944.0);
         assert_eq!((join.flare, join.corners), ((0.0, 0.0), (R, R)));
+        assert_eq!((join.fillet, join.tab_corners), ((0.0, 0.0), (R, R)));
     }
 
     #[test]
