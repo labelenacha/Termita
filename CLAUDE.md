@@ -63,6 +63,7 @@ Notas:
 | `src/input.rs` | Teclas de `iced` → bytes xterm (flechas, modo cursor de aplicación, Ctrl/Alt, F1–F12), pegado con bracketed paste y reportes de ratón (SGR 1006, UTF-8 1005 y legado). | Solo tipos de teclado |
 | `src/colors.rs` | Resolución de colores (con nombre, 256, RGB, atributos inverso/negrita/dim) contra la paleta de la configuración. | No |
 | `assets/` + `Makefile` | Icono (`termita.png` 512 px, PNG por tamaño para `hicolor`, `termita-64.rgba` incrustado como icono de ventana para X11) y `termita.desktop`. `make install` instala en `~/.local` (o `PREFIX`). Si cambia el icono, regenera todos los tamaños. | — |
+| `packaging/` + `.github/workflows/` | Paquetes para Linux: `build.sh` (binario en AlmaLinux 9, glibc 2.34), `package.sh` (deb/rpm/Arch con `nfpm.yaml`, AppImage, tar.gz; parte de `make install`), `test-install.sh` (instala y arranca en un contenedor). `ci.yml` en cada PR y en `main`; `release.yml` publica al subir una etiqueta `vX.Y.Z` igual a la de `Cargo.toml`. Las bibliotecas que se cargan con `dlopen` no salen en `ldd`: si `iced` cambia las suyas, actualiza `nfpm.yaml` y `test-install.sh`. | — |
 | `src/config.rs` | `Config` desde `~/.config/termita/config.toml` con `serde`; valores por defecto para todo. | No |
 
 ## Probar en la ventana real

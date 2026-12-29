@@ -24,3 +24,6 @@ flamegraph.svg
 
 # Sistema
 .DS_Store
+
+# Paquetes generados por packaging/
+/dist/
