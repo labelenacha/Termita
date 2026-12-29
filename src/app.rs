@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alacritty_terminal::term::TermMode;
+use anyhow::Context;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::keyboard::key::Named;
@@ -24,6 +25,7 @@ use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
 use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
 use crate::fonts;
+use crate::gogh;
 use crate::history::History;
 use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
@@ -36,6 +38,8 @@ use crate::session::{
 use crate::settings::{Setting, Settings};
 use crate::settings_panel::{self, SettingsContent, SettingsTab};
 use crate::sidebar::{self, SidebarContent, SidebarTab};
+use crate::store::{Stage, Store, StoreEvent, StoreMessage};
+use crate::store_panel::{self, StoreContent};
 use crate::tab_bar::{self, MenuItem, TabLabel, TabSize};
 use crate::terminal_view::{
     self, CellMetrics, PowerOptions, SelectionEvent, TerminalView, TrailOptions,
@@ -53,6 +57,10 @@ pub struct Termita {
     colors: ColorScheme,
     /// Temas disponibles (incorporados y de la carpeta del usuario).
     themes: Vec<ThemeEntry>,
+    /// Tienda de plugins: el asistente es común a todas las ventanas.
+    store: Store,
+    /// Descarga en marcha de la tienda, para cortarla al cancelar.
+    store_download: Option<iced::task::Handle>,
     /// Familias monoespaciadas instaladas (plugin «Fuentes»).
     fonts: Vec<String>,
     /// Estilos de bloques disponibles (incorporados y de la carpeta).
@@ -123,7 +131,9 @@ struct WindowState {
     plugin_panel_tab: PanelTab,
     /// Texto del buscador de temas.
     theme_query: String,
-    /// ¿Tiene el buscador de temas el foco del teclado? Entonces las teclas
+    /// Desplazamiento vertical de la lista del panel derecho de plugins.
+    panel_scroll: f32,
+    /// ¿Tiene el buscador de temas (o el de la tienda) el foco del teclado? Entonces las teclas
     /// no llegan al terminal.
     theme_search_focused: bool,
     /// ¿Está abierto el panel derecho de configuración?
@@ -153,6 +163,7 @@ impl WindowState {
             plugin_panel: false,
             plugin_panel_tab: PanelTab::Plugins,
             theme_query: String::new(),
+            panel_scroll: 0.0,
             theme_search_focused: false,
             settings_panel: false,
             settings_tab: SettingsTab::Appearance,
@@ -167,6 +178,31 @@ impl WindowState {
                 p.x < 0.0 || p.y < 0.0 || p.x > self.size.width || p.y > self.size.height
             })
     }
+}
+
+/// Ejecuta un trabajo de la tienda (red o disco) en su propio hilo. `work`
+/// recibe una función para avisar del avance, que devuelve `false` si nadie
+/// escucha ya, y termina con el aviso final.
+fn store_work(
+    window: window::Id,
+    run: u64,
+    work: impl FnOnce(&dyn Fn(StoreEvent) -> bool) -> anyhow::Result<StoreEvent> + Send + 'static,
+) -> Task<Message> {
+    let (sender, events) = futures::channel::mpsc::unbounded();
+    let failed = sender.clone();
+    let thread = std::thread::Builder::new()
+        .name("tienda".to_owned())
+        .spawn(move || {
+            let send = |event| sender.unbounded_send(event).is_ok();
+            let last = work(&send).unwrap_or_else(|err| StoreEvent::Failed(format!("{err:#}")));
+            send(last);
+        });
+    if let Err(err) = thread {
+        let _ = failed.unbounded_send(StoreEvent::Failed(format!("no se pudo empezar: {err}")));
+    }
+    Task::run(events, move |event| {
+        Message::Store(window, StoreMessage::Event(run, event))
+    })
 }
 
 /// Paneles del lado derecho de una ventana.
@@ -257,6 +293,10 @@ pub enum Message {
     PluginPanelTabSelected(window::Id, PanelTab),
     /// Volver a leer los temas de su carpeta.
     RefreshThemes,
+    /// Pestaña «Tienda» del panel derecho.
+    Store(window::Id, StoreMessage),
+    /// Se desplazó la lista del panel derecho (desplazamiento vertical en px).
+    PanelScrolled(window::Id, f32),
     ThemeQueryChanged(window::Id, String),
     /// Clic izquierdo en la ventana: el buscador de temas pudo ganar o perder
     /// el foco.
@@ -308,6 +348,8 @@ impl Termita {
             config,
             colors,
             themes,
+            store: Store::default(),
+            store_download: None,
             fonts: fonts::system_monospace_families(),
             block_styles: block_styles::load_all(block_styles::block_styles_dir().as_deref()),
             block_style: block_styles::default_style(),
@@ -693,13 +735,20 @@ impl Termita {
                 match tab {
                     PanelTab::Themes => self.refresh_themes(),
                     PanelTab::BlockStyles => self.refresh_block_styles(),
-                    PanelTab::Plugins | PanelTab::Fonts => {}
+                    PanelTab::Plugins | PanelTab::Fonts | PanelTab::Store => {}
                 }
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.plugin_panel_tab = tab;
                 }
+                return self.panel_to_top(window);
             }
             Message::RefreshThemes => self.refresh_themes(),
+            Message::Store(window, message) => return self.update_store(window, message),
+            Message::PanelScrolled(window, offset) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.panel_scroll = offset;
+                }
+            }
             Message::ThemeQueryChanged(window, query) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.theme_query = query;
@@ -710,10 +759,12 @@ impl Termita {
                     // Si el buscador no está en pantalla, no hay respuesta.
                     state.theme_search_focused = false;
                     if state.plugin_panel {
-                        return iced::widget::operation::is_focused(plugin_panel::theme_search_id(
-                            window,
-                        ))
-                        .map(move |focused| Message::ThemeSearchFocused(window, focused));
+                        let search = match state.plugin_panel_tab {
+                            PanelTab::Store => store_panel::search_id(window),
+                            _ => plugin_panel::theme_search_id(window),
+                        };
+                        return iced::widget::operation::is_focused(search)
+                            .map(move |focused| Message::ThemeSearchFocused(window, focused));
                     }
                 }
             }
@@ -914,6 +965,12 @@ impl Termita {
                     block_styles_enabled,
                     block_styles: &self.block_styles,
                     active_block_style: self.block_style.id.clone(),
+                    store: StoreContent {
+                        store: &self.store,
+                        installed: self.installed_gogh().count(),
+                        scroll: state.panel_scroll,
+                        height: state.size.height,
+                    },
                 },
                 &self.colors,
                 ui_text,
@@ -1264,6 +1321,7 @@ impl Termita {
     fn open_right_panel(&mut self, window: window::Id, panel: RightPanel) {
         if let Some(state) = self.windows.get_mut(&window) {
             state.plugin_panel = panel == RightPanel::Plugins;
+            state.panel_scroll = 0.0;
             state.settings_panel = panel == RightPanel::Settings;
             state.capturing = None;
         }
@@ -1487,6 +1545,138 @@ impl Termita {
                 self.plugins.theme().key()
             );
         }
+    }
+
+    /// Archivos de los temas de Gogh instalados.
+    fn installed_gogh(&self) -> impl Iterator<Item = &String> {
+        self.themes.iter().filter_map(|entry| match entry.id() {
+            ThemeId::Gogh(file_name) => Some(file_name),
+            _ => None,
+        })
+    }
+
+    /// Relee los temas tras instalar o quitar los de Gogh. Si el elegido ya no
+    /// está, vuelve el predeterminado.
+    fn gogh_themes_changed(&mut self) {
+        self.themes = themes::load_all(&self.config.colors, themes::themes_dir().as_deref());
+        let chosen = self.plugins.theme();
+        if matches!(chosen, ThemeId::Gogh(_)) && themes::find(&self.themes, &chosen).is_none() {
+            self.plugins.set_theme(&ThemeId::DEFAULT);
+            if let Err(err) = self.plugins.save() {
+                tracing::warn!("no se pudo guardar el tema elegido: {err:#}");
+            }
+        }
+        if self.plugins.is_enabled(Plugin::Themes) {
+            self.apply_saved_theme();
+        }
+    }
+
+    /// Mensajes de la pestaña «Tienda».
+    fn update_store(&mut self, window: window::Id, message: StoreMessage) -> Task<Message> {
+        let step = self.store.step();
+        let work = match message {
+            StoreMessage::Start => match self.store.start() {
+                Some(run) => {
+                    let (task, handle) = store_work(window, run, |send| {
+                        let catalog =
+                            gogh::fetch(&mut |progress| send(StoreEvent::Progress(progress)))?;
+                        Ok(StoreEvent::Translated(Arc::new(catalog)))
+                    })
+                    .abortable();
+                    self.store_download = Some(handle);
+                    task
+                }
+                None => Task::none(),
+            },
+            StoreMessage::Cancel => {
+                self.store.cancel();
+                // Sin nadie que escuche, el hilo corta la descarga.
+                if self.store.step().is_none()
+                    && let Some(download) = self.store_download.take()
+                {
+                    download.abort();
+                }
+                Task::none()
+            }
+            StoreMessage::Event(run, event) => {
+                let installed = matches!(event, StoreEvent::Installed(_));
+                // Los instalados salen marcados al elegir: se releen por si la
+                // carpeta cambió por fuera.
+                if matches!(event, StoreEvent::Translated(_)) {
+                    self.refresh_themes();
+                }
+                let files = self.installed_gogh().cloned().collect();
+                self.store.on_event(run, event, &files);
+                if installed {
+                    self.gogh_themes_changed();
+                }
+                Task::none()
+            }
+            StoreMessage::QueryChanged(query) => {
+                self.store.query = query;
+                Task::none()
+            }
+            StoreMessage::Toggle(index) => {
+                self.store.toggle(index);
+                Task::none()
+            }
+            StoreMessage::MarkAll(mark) => {
+                self.store.mark_all(mark);
+                Task::none()
+            }
+            StoreMessage::Install => match self.store.install() {
+                Some((run, selection)) => store_work(window, run, move |_| {
+                    let dir = themes::themes_dir().context("no hay directorio de configuración")?;
+                    gogh::install(&dir, &selection.catalog, &selection.marked)
+                        .map(StoreEvent::Installed)
+                }),
+                None => Task::none(),
+            },
+            StoreMessage::Uninstall => {
+                let result = themes::themes_dir()
+                    .context("no hay directorio de configuración")
+                    .and_then(|dir| gogh::uninstall(&dir));
+                self.store.stage = Stage::Idle {
+                    error: result.err().map(|err| format!("{err:#}")),
+                };
+                self.gogh_themes_changed();
+                Task::none()
+            }
+            StoreMessage::ShowThemes => {
+                self.store.cancel();
+                // La pestaña «Temas» la aporta su plugin.
+                self.set_plugin_enabled(Plugin::Themes, true);
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.plugin_panel_tab = PanelTab::Themes;
+                }
+                return self.panel_to_top(window);
+            }
+        };
+        if self.store.step() == step {
+            return work;
+        }
+        // Otra etapa es otra pantalla: la lista empieza arriba y el buscador,
+        // si estaba, ya no tiene el teclado.
+        let showing: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter(|(_, state)| state.plugin_panel_tab == PanelTab::Store)
+            .map(|(window, _)| *window)
+            .collect();
+        let reset = showing.into_iter().map(|window| self.panel_to_top(window));
+        Task::batch(reset.collect::<Vec<_>>().into_iter().chain([work]))
+    }
+
+    /// La lista del panel de plugins vuelve arriba (cambió su contenido).
+    fn panel_to_top(&mut self, window: window::Id) -> Task<Message> {
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.panel_scroll = 0.0;
+            state.theme_search_focused = false;
+        }
+        iced::widget::operation::scroll_to(
+            plugin_panel::list_id(window),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        )
     }
 
     /// Fija el estilo efectivo de los bloques: el guardado si el plugin está

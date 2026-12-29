@@ -31,6 +31,7 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 - **Panel de carpetas.** Un árbol de archivos que sigue el directorio de la pestaña activa y respeta `.gitignore`.
 - **Historial de comandos.** Fecha, hora y resultado de cada orden, compartido entre ventanas, conservado entre sesiones y exportable.
 - **Temas, fuentes y estilos.** Se cambian con un clic, sin reiniciar; también puedes crear los tuyos en TOML.
+- **Tienda de plugins.** Instala paso a paso los temas que elijas de la colección de [Gogh](https://github.com/Gogh-Co/Gogh).
 - **Enlaces.** `Ctrl` + clic abre las URL y los hipervínculos del terminal.
 - **Ajustes desde la interfaz.** Tamaños, márgenes y atajos de teclado se modifican en un panel, con efecto inmediato.
 - **Bajo consumo de memoria.** Dibuja por software de forma predeterminada; el uso de la GPU es opcional.
@@ -48,6 +49,7 @@ Termita se instala compilando el código fuente.
 | Compilador de C, `make` y `git` | Enlazar, instalar y descargar el código |
 | [`fish`](https://fishshell.com/) | Shell que se ejecuta en cada pestaña |
 | `xdg-open` (paquete `xdg-utils`) | Abrir enlaces y archivos (opcional) |
+| `curl` | Instalar temas desde la tienda (opcional) |
 
 > [!IMPORTANT]
 > Termita ejecuta siempre `fish`, aunque tu shell predeterminada sea otra. No hace falta cambiarla, pero `fish` debe estar instalado.
@@ -57,20 +59,20 @@ Termita se instala compilando el código fuente.
 **Arch Linux y derivadas**
 
 ```sh
-sudo pacman -S --needed base-devel git fish xdg-utils rustup
+sudo pacman -S --needed base-devel git curl fish xdg-utils rustup
 rustup default stable
 ```
 
 **Debian, Ubuntu y derivadas**
 
 ```sh
-sudo apt install build-essential git fish xdg-utils
+sudo apt install build-essential git curl fish xdg-utils
 ```
 
 **Fedora**
 
 ```sh
-sudo dnf install gcc make git fish xdg-utils
+sudo dnf install gcc make git curl fish xdg-utils
 ```
 
 En Debian, Ubuntu y Fedora, instala Rust con [rustup](https://rustup.rs/) si la versión de tu distribución es anterior a la 1.90. Puedes comprobarla con `rustc --version`.
@@ -192,6 +194,16 @@ Los plugins vienen incluidos y se activan o desactivan en el panel **Plugins**.
 | Estela del cursor | Estela cuando el cursor da un salto | No |
 | Power type | Partículas al escribir | No |
 
+### Tienda
+
+Panel **Plugins** → pestaña **Tienda**. Desde ahí se instalan más de mil temas de [Gogh](https://github.com/Gogh-Co/Gogh):
+
+1. Pulsa **Instalar**. Termita descarga el catálogo (alrededor de 1 MB) y lo traduce a su formato.
+2. Marca los temas que quieras. El buscador filtra por nombre, `claro` u `oscuro`; **Todos** y **Ninguno** actúan sobre los que coinciden.
+3. Pulsa **Instalar** y después **Ver temas** para aplicar uno.
+
+Más adelante, **Cambiar o actualizar** repite el proceso con tus temas ya marcados y **Desinstalar** los quita todos. Los temas creados por ti no se tocan. La tienda necesita `curl` y solo se conecta a Internet cuando se lo pides.
+
 ### Acerca de Termita
 
 Flecha del extremo derecho de la barra → **Acerca de Termita**: diálogo con el logo, la versión y la licencia. `Escape`, **Cerrar** o un clic fuera lo cierran.
@@ -282,6 +294,7 @@ bright = ["#5c6370", "#ef7f88", "#b5e08f", "#f0d197", "#82c4ff", "#db97ef", "#74
 | `~/.config/termita/settings.toml` | Ajustes hechos desde el panel de configuración |
 | `~/.config/termita/plugins.toml` | Plugins activos y tema, fuente y estilo elegidos |
 | `~/.config/termita/themes/` | Temas propios |
+| `~/.config/termita/themes/gogh/` | Temas de Gogh instalados desde la tienda |
 | `~/.config/termita/block_styles/` | Estilos de bloques propios |
 | `~/.local/share/termita/history.tsv` | Historial de comandos |
 

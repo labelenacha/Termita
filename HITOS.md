@@ -2,7 +2,7 @@
 
 Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y no se adelanta funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: ninguno.** Hitos 1, 2, 3, 4, 5, 9, 10 y 11 completados.
+**Hito activo: ninguno.** Hitos 1, 2, 3, 4, 5, 9, 10, 11 y 12 completados.
 
 ## Hito 1 — Ventana con consola funcional (COMPLETADO)
 - Abrir una ventana nativa.
@@ -67,3 +67,7 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Estilos propios en `*.toml` de `~/.config/termita/block_styles/`, con el mismo esquema que `themes.rs` (entrada válida o rota con su error).
 - La descripción del estilo (forma, radio, borde, colores, margen) es lógica pura sin `iced`; `terminal_view.rs` solo la interpreta al dibujar. Ojo con el coste de dibujar por software: las esquinas redondeadas no deben romper el repintado en una sola zona de `TerminalPaint`.
 
+## Hito 12 — Tienda de plugins (COMPLETADO)
+- Pestaña «Tienda» en el panel derecho, siempre disponible, con una ficha por funcionalidad instalable.
+- Primera ficha: temas de Gogh. Asistente paso a paso (conectar, descargar, traducir, elegir, instalar) con buscador, selección, cancelación y reintento; después permite cambiar la selección, actualizar y desinstalar.
+- Los temas se instalan en `~/.config/termita/themes/gogh/`, separados de los propios. Termita solo se conecta cuando el usuario lo pide.

@@ -4,6 +4,8 @@
 //! `~/.config/termita/themes/`. Un tema sustituye la paleta entera; el primero
 //! de los incorporados, «Predeterminado», son los `[colors]` de `config.toml`.
 //!
+//! Los que instala la tienda (`gogh.rs`) están en la subcarpeta `gogh/`.
+//!
 //! ```toml
 //! name = "Mi tema"      # opcional; si falta, el nombre del archivo
 //! [colors]              # mismos campos que [colors] de config.toml
@@ -16,6 +18,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::config::{ColorScheme, Rgb};
+use crate::gogh;
 
 /// Identificador estable de un tema.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub enum ThemeId {
     Builtin(&'static str),
     /// Nombre del archivo dentro de la carpeta de temas.
     File(String),
+    /// Nombre del archivo de un tema instalado desde la tienda (`gogh.rs`).
+    Gogh(String),
 }
 
 /// Identificadores de los temas incorporados, en el orden de la lista.
@@ -36,6 +41,7 @@ impl ThemeId {
         match self {
             ThemeId::Builtin(id) => format!("builtin:{id}"),
             ThemeId::File(name) => format!("file:{name}"),
+            ThemeId::Gogh(name) => format!("gogh:{name}"),
         }
     }
 
@@ -45,6 +51,9 @@ impl ThemeId {
                 .into_iter()
                 .find(|known| *known == id)
                 .map(ThemeId::Builtin);
+        }
+        if let Some(name) = key.strip_prefix("gogh:") {
+            return (!name.is_empty()).then(|| ThemeId::Gogh(name.to_owned()));
         }
         key.strip_prefix("file:")
             .filter(|name| !name.is_empty())
@@ -232,16 +241,20 @@ pub fn read_toml_dir(dir: &Path) -> Vec<(String, Result<String>)> {
 }
 
 /// Lee los temas de una carpeta, ordenados por nombre. Los archivos
-/// ilegibles o inválidos quedan como rotos.
-pub fn scan_dir(dir: &Path) -> Vec<ThemeEntry> {
+/// ilegibles o inválidos quedan como rotos. `make_id` da el identificador a
+/// partir del nombre del archivo.
+pub fn scan_dir(dir: &Path, make_id: fn(String) -> ThemeId) -> Vec<ThemeEntry> {
     read_toml_dir(dir)
         .into_iter()
         .map(
             |(file_name, text)| match text.and_then(|text| parse_theme_file(&file_name, &text)) {
-                Ok(theme) => ThemeEntry::Valid(theme),
+                Ok(theme) => ThemeEntry::Valid(Theme {
+                    id: make_id(file_name),
+                    ..theme
+                }),
                 Err(err) => ThemeEntry::Broken {
                     name: stem(&file_name).to_owned(),
-                    id: ThemeId::File(file_name),
+                    id: make_id(file_name),
                     error: format!("{err:#}"),
                 },
             },
@@ -249,14 +262,15 @@ pub fn scan_dir(dir: &Path) -> Vec<ThemeEntry> {
         .collect()
 }
 
-/// Todos los temas: los incorporados y los de la carpeta.
+/// Todos los temas: los incorporados, los de la carpeta y los de la tienda.
 pub fn load_all(default_colors: &ColorScheme, dir: Option<&Path>) -> Vec<ThemeEntry> {
     let mut entries: Vec<ThemeEntry> = builtins(default_colors)
         .into_iter()
         .map(ThemeEntry::Valid)
         .collect();
     if let Some(dir) = dir {
-        entries.extend(scan_dir(dir));
+        entries.extend(scan_dir(dir, ThemeId::File));
+        entries.extend(scan_dir(&dir.join(gogh::DIR_NAME), ThemeId::Gogh));
     }
     entries
 }
@@ -301,6 +315,7 @@ mod tests {
             ThemeId::DEFAULT,
             ThemeId::Builtin("nord"),
             ThemeId::File("mio.toml".into()),
+            ThemeId::Gogh("dracula.toml".into()),
         ] {
             assert_eq!(ThemeId::from_key(&id.key()), Some(id));
         }
@@ -308,6 +323,7 @@ mod tests {
         assert_eq!(ThemeId::from_key("builtin:no-existe"), None);
         assert_eq!(ThemeId::from_key("basura"), None);
         assert_eq!(ThemeId::from_key("file:"), None);
+        assert_eq!(ThemeId::from_key("gogh:"), None);
     }
 
     #[test]
@@ -368,13 +384,13 @@ mod tests {
 
     #[test]
     fn carpeta_inexistente_no_da_temas() {
-        assert!(scan_dir(Path::new("/no/existe/termita-themes")).is_empty());
+        assert!(scan_dir(Path::new("/no/existe/termita-themes"), ThemeId::File).is_empty());
     }
 
     #[test]
     fn lee_la_carpeta_ordenada_ignorando_lo_que_no_es_toml() {
         let dir = carpeta_de_prueba("scan");
-        let entries = scan_dir(&dir);
+        let entries = scan_dir(&dir, ThemeId::File);
         assert_eq!(entries.len(), 2);
         match &entries[0] {
             ThemeEntry::Broken { id, name, error } => {
@@ -391,6 +407,18 @@ mod tests {
             }
             other => panic!("b.toml debería ser válido: {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn los_de_la_tienda_se_distinguen_de_los_propios() {
+        let dir = carpeta_de_prueba("gogh");
+        std::fs::create_dir(dir.join("gogh")).unwrap();
+        std::fs::write(dir.join("gogh/b.toml"), "name = \"De Gogh\"\n").unwrap();
+        let entries = load_all(&ColorScheme::default(), Some(&dir));
+        let name = |id| find(&entries, &id).unwrap().name.clone();
+        assert_eq!(name(ThemeId::File("b.toml".into())), "Be");
+        assert_eq!(name(ThemeId::Gogh("b.toml".into())), "De Gogh");
         let _ = std::fs::remove_dir_all(dir);
     }
 

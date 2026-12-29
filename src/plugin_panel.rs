@@ -7,10 +7,15 @@
 //! «Fuentes» añade su propia pestaña, con las fuentes monoespaciadas
 //! instaladas escritas en su propio estilo, y «Estilos de bloques» la suya,
 //! «Bloques», con una muestra de cada diseño de los bloques de comandos.
-//! «Temas» lleva encima un buscador por nombre.
+//! «Temas» lleva encima un buscador por nombre. «Tienda» la dibuja
+//! `store_panel.rs`.
+
+use std::ops::Range;
 
 use iced::widget::text::Shaping;
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_input, toggler};
+use iced::widget::{
+    Column, Space, button, column, container, row, scrollable, text, text_input, toggler,
+};
 use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
@@ -19,12 +24,12 @@ use crate::config::{ColorScheme, Rgb};
 use crate::fonts;
 use crate::plugins::{Plugin, PluginStates};
 use crate::sidebar::{Palette, row_style};
+use crate::store_panel::{self, StoreContent};
 use crate::terminal_view::color;
 use crate::themes::{self, ThemeEntry, ThemeId};
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
-const HEADER_HEIGHT: f32 = 30.0;
 
 /// Pestañas del panel derecho.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +41,8 @@ pub enum PanelTab {
     Fonts,
     /// La aporta el plugin «Estilos de bloques»; solo existe con él activo.
     BlockStyles,
+    /// Tienda de plugins; siempre disponible.
+    Store,
 }
 
 impl PanelTab {
@@ -45,6 +52,7 @@ impl PanelTab {
             PanelTab::Themes => "TEMAS",
             PanelTab::Fonts => "FUENTES",
             PanelTab::BlockStyles => "BLOQUES",
+            PanelTab::Store => "TIENDA",
         }
     }
 }
@@ -71,6 +79,7 @@ pub struct PanelContent<'a> {
     pub block_styles_enabled: bool,
     pub block_styles: &'a [BlockStyleEntry],
     pub active_block_style: BlockStyleId,
+    pub store: StoreContent<'a>,
 }
 
 pub fn view<'a>(
@@ -94,6 +103,7 @@ pub fn view<'a>(
         block_styles_enabled,
         block_styles,
         active_block_style,
+        store,
     } = content;
 
     let mut tabs = vec![PanelTab::Plugins];
@@ -106,18 +116,25 @@ pub fn view<'a>(
     if block_styles_enabled {
         tabs.push(PanelTab::BlockStyles);
     }
+    tabs.push(PanelTab::Store);
     let tab_buttons = tabs
         .into_iter()
         .map(|candidate| tab_button(window, candidate, candidate == tab, palette));
-    let mut header_row = row![]
-        .extend(tab_buttons)
-        .spacing(2)
-        .align_y(Alignment::Center)
-        .push(Space::new().width(Fill));
+    // Si las pestañas no caben en una línea, pasan a la siguiente; los botones
+    // de la derecha siempre se ven.
+    let mut header_row = row![
+        row![]
+            .extend(tab_buttons)
+            .spacing(2)
+            .width(Fill)
+            .wrap()
+            .vertical_spacing(2)
+    ]
+    .align_y(Alignment::Start);
     let refresh = match tab {
         PanelTab::Themes => Some(Message::RefreshThemes),
         PanelTab::BlockStyles => Some(Message::RefreshBlockStyles),
-        PanelTab::Plugins | PanelTab::Fonts => None,
+        PanelTab::Plugins | PanelTab::Fonts | PanelTab::Store => None,
     };
     if let Some(refresh) = refresh {
         header_row = header_row.push(
@@ -141,10 +158,8 @@ pub fn view<'a>(
     .padding([0, 7])
     .on_press(Message::TogglePluginPanel(window))
     .style(move |_theme, status| flat_button(status, palette));
-    let header = container(header_row.push(close))
-        .padding(iced::Padding::new(0.0).left(6).right(6))
-        .height(palette.scale(HEADER_HEIGHT))
-        .align_y(Alignment::Center);
+    let header =
+        container(header_row.push(close)).padding(iced::Padding::new(5.0).left(6).right(6));
 
     let list: Element<'a, Message> = match tab {
         PanelTab::Plugins => {
@@ -154,12 +169,11 @@ pub fn view<'a>(
             column![].extend(cards).spacing(6).padding([0, 8]).into()
         }
         PanelTab::Themes => {
-            let mut rows = themes
+            let matches: Vec<&ThemeEntry> = themes
                 .iter()
                 .filter(|entry| themes::name_matches(entry.name(), theme_query))
-                .map(|entry| theme_row(entry, *entry.id() == active_theme, palette))
-                .peekable();
-            if rows.peek().is_none() {
+                .collect();
+            if matches.is_empty() {
                 container(
                     text("Ningún tema coincide")
                         .size(palette.text_size)
@@ -169,8 +183,37 @@ pub fn view<'a>(
                 .padding([6, 16])
                 .into()
             } else {
-                column![].extend(rows).spacing(2).padding([0, 8]).into()
+                // Con cientos de temas de la tienda, solo se crean las filas
+                // visibles; dos espaciadores mantienen el alto total.
+                let heights: Vec<f32> = matches
+                    .iter()
+                    .map(|entry| theme_row_height(entry, palette))
+                    .collect();
+                let visible = visible_range(&heights, store.scroll, store.height);
+                let rows = matches[visible.rows.clone()]
+                    .iter()
+                    .zip(&heights[visible.rows])
+                    .map(|(entry, height)| {
+                        let active = *entry.id() == active_theme;
+                        container(theme_row(entry, active, palette))
+                            .height(*height)
+                            .clip(true)
+                            .into()
+                    });
+                column![
+                    Space::new().height(visible.above),
+                    column![].extend(rows),
+                    Space::new().height(visible.below),
+                ]
+                .padding([0, 8])
+                .into()
             }
+        }
+        PanelTab::Store => {
+            return panel(
+                column![header, store_panel::view(window, store, palette)],
+                palette,
+            );
         }
         PanelTab::Fonts => font_list(fonts, active_font, default_font, palette),
         PanelTab::BlockStyles => {
@@ -182,18 +225,66 @@ pub fn view<'a>(
     };
 
     let search = (tab == PanelTab::Themes).then(|| theme_search(window, theme_query, palette));
-    container(column![
-        header,
-        search,
-        scrollable(list).width(Fill).height(Fill)
-    ])
-    .width(Length::Fixed(palette.scale(WIDTH)))
-    .height(Fill)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(color(palette.background))),
-        ..container::Style::default()
-    })
-    .into()
+    let list = scrollable(list)
+        .id(list_id(window))
+        .on_scroll(move |viewport| Message::PanelScrolled(window, viewport.absolute_offset().y))
+        .width(Fill)
+        .height(Fill);
+    panel(column![header, search, list], palette)
+}
+
+/// Identificador de la lista desplazable del panel (para volver arriba).
+pub fn list_id(window: window::Id) -> iced::widget::Id {
+    iced::widget::Id::from(format!("plugin-panel-list-{window}"))
+}
+
+/// Filas de una lista que hay que crear, y el alto de las que quedan fuera.
+#[derive(Debug, PartialEq)]
+pub struct VisibleRows {
+    pub rows: Range<usize>,
+    pub above: f32,
+    pub below: f32,
+}
+
+/// Filas, de los altos dados, que se ven con la lista desplazada `scroll`
+/// píxeles en un hueco de `height`, más una por cada lado.
+pub fn visible_range(heights: &[f32], scroll: f32, height: f32) -> VisibleRows {
+    let total: f32 = heights.iter().sum();
+    // Al filtrar, la lista puede ser más corta que el desplazamiento guardado.
+    let top = scroll.min(total - height).max(0.0);
+    let bottom = top + height.max(0.0);
+    let mut start = None;
+    let mut end = heights.len();
+    let mut y = 0.0;
+    for (index, row) in heights.iter().enumerate() {
+        if start.is_none() && y + row > top {
+            start = Some(index);
+        }
+        if y >= bottom {
+            end = index;
+            break;
+        }
+        y += row;
+    }
+    let start = start.unwrap_or(heights.len()).saturating_sub(1);
+    let end = (end + 1).min(heights.len());
+    VisibleRows {
+        above: heights[..start].iter().sum(),
+        below: heights[end..].iter().sum(),
+        rows: start..end,
+    }
+}
+
+/// Marco común de todas las pestañas del panel.
+fn panel<'a>(content: Column<'a, Message>, palette: Palette) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fixed(palette.scale(WIDTH)))
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(color(palette.background))),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Identificador del buscador de temas de una ventana (para saber si tiene el
@@ -204,9 +295,29 @@ pub fn theme_search_id(window: window::Id) -> iced::widget::Id {
 
 /// Buscador de la pestaña «Temas».
 fn theme_search<'a>(window: window::Id, query: &str, palette: Palette) -> Element<'a, Message> {
-    let input = text_input("Buscar tema…", query)
-        .id(theme_search_id(window))
-        .on_input(move |query| Message::ThemeQueryChanged(window, query))
+    let input = search_input(
+        "Buscar tema…",
+        query,
+        theme_search_id(window),
+        move |query| Message::ThemeQueryChanged(window, query),
+        palette,
+    );
+    container(input)
+        .padding(iced::Padding::new(8.0).top(2))
+        .into()
+}
+
+/// Campo de búsqueda con los colores del panel.
+pub fn search_input<'a>(
+    placeholder: &str,
+    query: &str,
+    id: iced::widget::Id,
+    on_input: impl Fn(String) -> Message + 'a,
+    palette: Palette,
+) -> Element<'a, Message> {
+    text_input(placeholder, query)
+        .id(id)
+        .on_input(on_input)
         .size(palette.text_size)
         .padding([4, 8])
         .style(move |_theme, status| text_input::Style {
@@ -223,9 +334,7 @@ fn theme_search<'a>(window: window::Id, query: &str, palette: Palette) -> Elemen
             placeholder: color(palette.dim_text),
             value: color(palette.text),
             selection: color(palette.selected),
-        });
-    container(input)
-        .padding(iced::Padding::new(8.0).top(2))
+        })
         .into()
 }
 
@@ -352,7 +461,35 @@ fn font_row<'a>(
 }
 
 /// Lado de cada muestra de color de la tira.
-const SWATCH: f32 = 14.0;
+pub const SWATCH: f32 = 14.0;
+/// Alto de línea por defecto de `iced`, relativo al tamaño del texto.
+pub const LINE_HEIGHT: f32 = 1.3;
+/// Separación entre filas de la lista de temas.
+const THEME_ROW_GAP: f32 = 2.0;
+
+/// Alto fijo de la fila de un tema, con su separación. El error de un archivo
+/// roto ocupa las líneas que necesite, estimadas por su longitud.
+fn theme_row_height(entry: &ThemeEntry, palette: Palette) -> f32 {
+    let title = palette.text_size * LINE_HEIGHT;
+    let content = match entry {
+        ThemeEntry::Valid(_) => 5.0 + SWATCH,
+        ThemeEntry::Broken { error, .. } => {
+            let size = palette.text_size - 2.0;
+            let line = (palette.scale(WIDTH) - 32.0) / (size * 0.55);
+            let lines = (error.chars().count() as f32 / line.max(1.0)).ceil() + 1.0;
+            4.0 + lines * size * LINE_HEIGHT
+        }
+    };
+    (title + content + 12.0 + THEME_ROW_GAP).ceil()
+}
+
+/// Tira de muestras de un tema: fondo y ANSI 0–7.
+pub fn swatch_strip<'a>(colors: &ColorScheme, palette: Palette) -> Element<'a, Message> {
+    let swatches = std::iter::once(colors.background)
+        .chain(colors.normal)
+        .map(|rgb| swatch(rgb, palette));
+    row![].extend(swatches).spacing(2).into()
+}
 
 /// Fila de un tema: nombre, origen y tira de colores (fondo + ANSI 0–7).
 /// Un archivo roto sale atenuado, con su error y sin poder aplicarse.
@@ -360,6 +497,7 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
     let origin = match entry.id() {
         ThemeId::Builtin(_) => "incorporado".to_owned(),
         ThemeId::File(file_name) => file_name.clone(),
+        ThemeId::Gogh(_) => "Gogh".to_owned(),
     };
     let name = text(entry.name().to_owned())
         .size(palette.text_size)
@@ -385,10 +523,7 @@ fn theme_row<'a>(entry: &ThemeEntry, active: bool, palette: Palette) -> Element<
 
     match entry {
         ThemeEntry::Valid(theme) => {
-            let swatches = std::iter::once(theme.colors.background)
-                .chain(theme.colors.normal)
-                .map(|rgb| swatch(rgb, palette));
-            let strip = row![].extend(swatches).spacing(2);
+            let strip = swatch_strip(&theme.colors, palette);
             button(column![title, strip].spacing(5))
                 .width(Fill)
                 .padding([6, 8])
@@ -600,7 +735,6 @@ fn card<'a>(plugin: Plugin, enabled: bool, palette: Palette) -> Element<'a, Mess
         .size(palette.text_size - 1.0)
         .color(color(palette.dim_text));
 
-    let surface = palette.background.mix(palette.text, 0.05);
     container(
         column![
             row![name, switch].align_y(Alignment::Center).spacing(8),
@@ -610,16 +744,23 @@ fn card<'a>(plugin: Plugin, enabled: bool, palette: Palette) -> Element<'a, Mess
     )
     .width(Fill)
     .padding([8, 10])
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(color(surface))),
+    .style(move |_theme| card_style(palette))
+    .into()
+}
+
+/// Recuadro de las fichas del panel.
+pub fn card_style(palette: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color(
+            palette.background.mix(palette.text, 0.05),
+        ))),
         border: Border {
             color: color(palette.text.mix(palette.background, 0.88)),
             width: 1.0,
             radius: 5.0.into(),
         },
         ..container::Style::default()
-    })
-    .into()
+    }
 }
 
 fn toggler_style(status: toggler::Status, palette: Palette) -> toggler::Style {
@@ -666,5 +807,31 @@ pub fn flat_button(status: button::Status, palette: Palette) -> button::Style {
             ..Border::default()
         },
         ..button::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_las_filas_visibles() {
+        let visible = visible_range(&[10.0; 100], 200.0, 50.0);
+        assert_eq!(visible.rows, 19..26);
+        assert_eq!((visible.above, visible.below), (190.0, 740.0));
+    }
+
+    #[test]
+    fn filas_de_alto_distinto() {
+        let visible = visible_range(&[10.0, 100.0, 10.0, 10.0, 10.0], 50.0, 65.0);
+        assert_eq!(visible.rows, 0..4);
+        assert_eq!((visible.above, visible.below), (0.0, 10.0));
+    }
+
+    #[test]
+    fn desplazamiento_mayor_que_la_lista_filtrada() {
+        assert_eq!(visible_range(&[10.0; 3], 900.0, 50.0).rows, 0..3);
+        assert_eq!(visible_range(&[10.0; 10], 900.0, 50.0).rows, 4..10);
+        assert_eq!(visible_range(&[], 5.0, 50.0).rows, 0..0);
     }
 }
