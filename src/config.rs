@@ -105,7 +105,7 @@ impl Default for WindowConfig {
         Self {
             width: 960.0,
             height: 600.0,
-            padding: 8.0,
+            padding: 14.0,
             margin: 8.0,
             corner_radius: 10.0,
         }

@@ -552,13 +552,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         if state.signature.replace(signature) != signature {
             state.generation.set(state.generation.get().wrapping_add(1));
         }
-        // Los globos de los bloques asoman a los lados, dentro del padding.
+        // Los globos de los bloques asoman a los lados y por arriba, dentro del
+        // padding.
         let side = self.bubble_side();
         let layer = Rectangle {
             x: bounds.x - side,
+            y: bounds.y - side,
             width: bounds.width + 2.0 * side,
-            height: bounds.height + f32::from(state.generation.get() % LAYER_CYCLE),
-            ..bounds
+            height: bounds.height + side + f32::from(state.generation.get() % LAYER_CYCLE),
         };
         let origin = bounds.position();
         renderer.with_layer(layer, |renderer| {
@@ -1021,6 +1022,14 @@ const BLOCK_LOOKBACK: i32 = 2000;
 
 /// Lo más que asoma un globo por cada lado del terminal, dentro del padding.
 const BUBBLE_SIDE: f32 = 6.0;
+/// Fracción del padding que puede ocupar un globo; el resto lo separa del borde
+/// del terminal.
+const BUBBLE_SHARE: f32 = 0.45;
+
+/// Cuánto asoma un globo dentro de un padding dado.
+fn bubble_side(padding: f32) -> f32 {
+    (padding * BUBBLE_SHARE).clamp(0.0, BUBBLE_SIDE)
+}
 
 /// Fracción de una fila en blanco vecina que ocupa un globo para no pegarse
 /// al texto (fish deja una línea en blanco entre bloques: los dos globos
@@ -1035,6 +1044,8 @@ enum BubbleEdge {
     Clipped,
     /// Hay una fila en blanco al lado: el globo se mete en parte en ella.
     Room,
+    /// Empieza en la primera fila: asoma al padding, lo mismo que a los lados.
+    Start,
     /// Pegado a otro texto: el globo se ajusta a sus filas, menos `gap`.
     Tight,
 }
@@ -1046,7 +1057,7 @@ impl TerminalPaint<'_> {
     /// Cuánto asoman los globos a cada lado (0 con la barra lateral).
     fn bubble_side(&self) -> f32 {
         match self.block_style.shape {
-            BlockShape::Bubble => self.bleed.clamp(0.0, BUBBLE_SIDE),
+            BlockShape::Bubble => bubble_side(self.bleed),
             BlockShape::Bar => 0.0,
         }
     }
@@ -1160,7 +1171,9 @@ impl TerminalPaint<'_> {
                     }
                     let top = if clipped_top {
                         BubbleEdge::Clipped
-                    } else if start > 0 && blank(start - 1) {
+                    } else if start == 0 {
+                        BubbleEdge::Start
+                    } else if blank(start - 1) {
                         BubbleEdge::Room
                     } else {
                         BubbleEdge::Tight
@@ -1249,17 +1262,19 @@ impl TerminalPaint<'_> {
         let half_gap = style.gap / 2.0;
         let overflow = style.radius + style.border + 1.0;
         let room = cell.height * BUBBLE_ROOM;
+        let side = self.bubble_side();
         let top = match top_edge {
-            BubbleEdge::Clipped => -overflow,
+            BubbleEdge::Clipped => -overflow - side,
+            BubbleEdge::Start => -side,
             BubbleEdge::Room => start as f32 * cell.height - room,
             BubbleEdge::Tight => start as f32 * cell.height + half_gap,
         };
         let bottom = match bottom_edge {
             BubbleEdge::Clipped => size.height + overflow,
             BubbleEdge::Room => (end as f32 * cell.height + room).min(size.height - style.border),
-            BubbleEdge::Tight => end as f32 * cell.height - half_gap,
+            // `Start` solo se da por arriba.
+            BubbleEdge::Tight | BubbleEdge::Start => end as f32 * cell.height - half_gap,
         };
-        let side = self.bubble_side();
         let bounds = Rectangle::new(
             Point::new(-side, top),
             Size::new(size.width + 2.0 * side, (bottom - top).max(1.0)),
@@ -1703,6 +1718,15 @@ mod tests {
             width: 10.0,
             height: 20.0,
         }
+    }
+
+    #[test]
+    fn el_globo_deja_sitio_hasta_el_borde() {
+        assert_eq!(bubble_side(14.0), BUBBLE_SIDE);
+        assert_eq!(bubble_side(40.0), BUBBLE_SIDE);
+        assert_eq!(bubble_side(0.0), 0.0);
+        // Con poco padding queda más hueco fuera que dentro.
+        assert!(bubble_side(8.0) < 4.0);
     }
 
     #[test]

@@ -231,7 +231,7 @@ size = 15.0
 [window]
 width = 960.0
 height = 600.0
-padding = 8.0
+padding = 14.0               # margen interior del terminal
 margin = 8.0                 # separación entre el borde de la ventana y todo el contenido (0–40)
 corner_radius = 10.0         # esquinas redondeadas (0–24; 0 = rectas); solo en Wayland y con "software"
 
