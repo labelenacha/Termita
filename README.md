@@ -164,6 +164,9 @@ Todos se pueden reasignar, salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág`.
 | Terminal | Doble / triple clic | Seleccionar una palabra / una línea |
 | Terminal | Clic en un bloque | Seleccionarlo; otro clic lo suelta |
 | Terminal | `Ctrl` + clic en un enlace | Abrirlo |
+| Barra de pestañas | Arrastrar el hueco libre | Mover la ventana |
+| Barra de pestañas | Doble clic en el hueco libre | Maximizar o restaurar la ventana |
+| Bordes de la ventana | Arrastrar | Cambiar su tamaño |
 | Pestaña | Arrastrar fuera de la ventana o clic derecho | Sacarla a otra ventana |
 | Pestaña | Clic central o `×` | Cerrarla |
 | Carpetas | Clic en una carpeta | Expandirla o contraerla |
@@ -177,7 +180,7 @@ El texto seleccionado también va a la selección primaria de Linux. En programa
 ### Paneles
 
 - **Panel izquierdo:** pestañas **Carpetas** e **Historial**. En Carpetas, `↑` sube un nivel y `⟳` vuelve a leer el disco. En Historial, el icono del disquete exporta los comandos a un script de `fish` en tu carpeta de documentos.
-- **Panel derecho:** se abre con la flecha del extremo derecho de la barra de pestañas y contiene **Configuración** o **Plugins**.
+- **Panel derecho:** se abre con la flecha de la barra de pestañas, junto a los botones de la ventana, y contiene **Configuración** o **Plugins**.
 
 ### Plugins
 
@@ -229,6 +232,8 @@ size = 15.0
 width = 960.0
 height = 600.0
 padding = 8.0
+margin = 8.0                 # separación entre el borde de la ventana y todo el contenido (0–40)
+corner_radius = 10.0         # esquinas redondeadas (0–24; 0 = rectas); solo en Wayland y con "software"
 
 [sidebar]
 width = 260.0

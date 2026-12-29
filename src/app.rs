@@ -18,7 +18,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::{column, container, mouse_area, pin, row, stack};
-use iced::{Element, Event, Fill, Point, Size, Subscription, Task, Theme, window};
+use iced::{Border, Element, Event, Fill, Padding, Point, Size, Subscription, Task, Theme, window};
 
 use crate::about;
 use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
@@ -40,14 +40,17 @@ use crate::settings_panel::{self, SettingsContent, SettingsTab};
 use crate::sidebar::{self, SidebarContent, SidebarTab};
 use crate::store::{Stage, Store, StoreEvent, StoreMessage};
 use crate::store_panel::{self, StoreContent};
-use crate::tab_bar::{self, MenuItem, TabLabel, TabSize};
+use crate::tab_bar::{self, BarState, MenuItem, TabLabel, TabSize, TerminalJoin};
 use crate::terminal_view::{
     self, CellMetrics, PowerOptions, SelectionEvent, TerminalView, TrailOptions,
 };
 use crate::themes::{self, ThemeEntry, ThemeId};
+use crate::window_frame::{self, FrameAction};
 use crate::workspace::Workspace;
 
 const APP_NAME: &str = "Termita";
+/// Radio de las esquinas inferiores del terminal cuando la ventana lleva margen.
+const TERMINAL_RADIUS: f32 = 10.0;
 const DEFAULT_TAB_TITLE: &str = "Terminal";
 
 /// Estado de la aplicación.
@@ -90,6 +93,8 @@ pub struct Termita {
     windows: HashMap<window::Id, WindowState>,
     /// Pestaña que se está arrastrando, si hay alguna.
     drag: Option<Drag>,
+    /// ¿Admiten transparencia las ventanas? (para redondear las esquinas).
+    transparency: bool,
 }
 
 /// Una pestaña: una sesión y su título.
@@ -101,6 +106,8 @@ pub struct Tab {
 struct WindowState {
     /// Tamaño de la ventana en píxeles lógicos.
     size: Size,
+    /// ¿Está maximizada? (cambia el icono del botón y quita los bordes).
+    maximized: bool,
     /// Tamaño en celdas del área del terminal (para crear pestañas nuevas).
     terminal: Option<TerminalSize>,
     /// Última posición conocida del cursor durante un arrastre.
@@ -148,6 +155,7 @@ impl WindowState {
     fn new(size: Size) -> Self {
         Self {
             size,
+            maximized: false,
             terminal: None,
             cursor: None,
             cursor_left: false,
@@ -253,6 +261,10 @@ pub enum Message {
     MouseReleased(window::Id),
     WindowResized(window::Id, Size),
     WindowClosed(window::Id),
+    /// Botones, arrastre y bordes del marco propio de la ventana.
+    Frame(window::Id, FrameAction),
+    /// Si la ventana quedó maximizada tras cambiar de tamaño.
+    WindowMaximized(window::Id, bool),
     /// Abre o cierra el panel lateral de una ventana.
     ToggleSidebar(window::Id),
     /// Cambia la pestaña del panel lateral (carpetas, historial).
@@ -364,6 +376,7 @@ impl Termita {
             workspace: Workspace::default(),
             windows: HashMap::new(),
             drag: None,
+            transparency: window_frame::rounded_corners_supported(),
         };
         if app.plugins.is_enabled(Plugin::Themes) {
             let saved = app.plugins.theme();
@@ -401,6 +414,16 @@ impl Termita {
 
     pub fn theme(&self, _window: window::Id) -> Theme {
         Theme::Dark
+    }
+
+    /// Con esquinas redondeadas, lo que queda fuera de ellas es transparente; el
+    /// fondo de la ventana lo pinta `view`.
+    pub fn style(&self, theme: &Theme) -> iced::theme::Style {
+        let mut style = iced::theme::default(theme);
+        if self.rounded_corners() {
+            style.background_color = iced::Color::TRANSPARENT;
+        }
+        style
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -573,6 +596,24 @@ impl Termita {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.size = size;
                 }
+                // También se maximiza desde el escritorio (atajos, bordes).
+                return window::is_maximized(window)
+                    .map(move |maximized| Message::WindowMaximized(window, maximized));
+            }
+            Message::WindowMaximized(window, maximized) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.maximized = maximized;
+                }
+            }
+            Message::Frame(window, action) => {
+                return match action {
+                    FrameAction::Minimize => window::minimize(window, true),
+                    FrameAction::ToggleMaximize => window::toggle_maximize(window),
+                    // Sigue en `WindowClosed`, como al cerrarla desde el escritorio.
+                    FrameAction::Close => window::close(window),
+                    FrameAction::Move => window::drag(window),
+                    FrameAction::Resize(direction) => window::drag_resize(window, direction),
+                };
             }
             Message::WindowClosed(window) => {
                 for id in self.workspace.remove_window(window) {
@@ -635,6 +676,7 @@ impl Termita {
                 }
             }
             Message::TreeContextMenu(window, path) => {
+                let margin = self.window_margin();
                 let bar_height = self.tab_size().height;
                 let menu_scale = self.ui_text_size() / sidebar::BASE_TEXT_SIZE;
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -644,11 +686,10 @@ impl Termita {
                     // El panel empieza bajo la barra de pestañas. El menú se
                     // desplaza si no cabe en la ventana.
                     let cursor = state.sidebar_cursor;
-                    let x = cursor
-                        .x
+                    let x = (cursor.x + margin)
                         .min(state.size.width - sidebar::MENU_WIDTH * menu_scale)
                         .max(0.0);
-                    let y = (cursor.y + bar_height)
+                    let y = (cursor.y + margin + bar_height)
                         .min(state.size.height - sidebar::MENU_HEIGHT * menu_scale)
                         .max(0.0);
                     state.menu = Some((path, Point::new(x, y)));
@@ -866,12 +907,40 @@ impl Termita {
         let tab_size = self.tab_size();
         let ui_text = self.ui_text_size();
         let app_menu_open = state.is_some_and(|state| state.app_menu);
+        let maximized = state.is_some_and(|state| state.maximized);
+        // Maximizada llega a los bordes de la pantalla: esquinas rectas.
+        let corner_radius = if maximized || !self.rounded_corners() {
+            0.0
+        } else {
+            window_frame::corner_radius(self.config.window.corner_radius)
+        };
+        let margin = self.window_margin();
+        // Con margen, el contenido ya no toca las esquinas de la ventana.
+        let inner_radius = if margin > 0.0 { 0.0 } else { corner_radius };
+        // Bordes del terminal entre los paneles abiertos.
+        let width = state.map_or(0.0, |state| state.size.width) - margin * 2.0;
+        let mut edges = (0.0, width);
+        if sidebar_open {
+            edges.0 += self.config.sidebar.width;
+        }
+        if plugin_panel_open {
+            edges.1 -= plugin_panel::width(ui_text);
+        }
+        if settings_panel_open {
+            edges.1 -= settings_panel::width(ui_text);
+        }
+        let join = TerminalJoin::new(tabs.active_index(), has_sidebar, tab_size, edges, width);
         let bar = tab_bar::view(
             window,
             labels,
             tabs.active_index(),
-            has_sidebar.then_some(sidebar_open),
-            app_menu_open,
+            BarState {
+                sidebar_open: has_sidebar.then_some(sidebar_open),
+                menu_open: app_menu_open,
+                maximized,
+                corner_radius: inner_radius,
+                join,
+            },
             tab_size,
             &self.colors,
         );
@@ -913,6 +982,16 @@ impl Termita {
             .padding(self.settings.value(Setting::Padding, &self.config))
             .style(move |_theme| container::Style {
                 background: Some(background.into()),
+                border: Border {
+                    radius: iced::border::bottom(if margin > 0.0 {
+                        TERMINAL_RADIUS
+                    } else {
+                        inner_radius
+                    })
+                    .top_left(join.corners.0)
+                    .top_right(join.corners.1),
+                    ..Border::default()
+                },
                 ..container::Style::default()
             });
 
@@ -935,6 +1014,7 @@ impl Termita {
                 self.config.sidebar.width,
                 &self.colors,
                 ui_text,
+                inner_radius,
             ));
         }
         body = body.push(terminal);
@@ -974,6 +1054,7 @@ impl Termita {
                 },
                 &self.colors,
                 ui_text,
+                inner_radius,
             ));
         }
         if settings_panel_open && let Some(state) = state {
@@ -990,18 +1071,30 @@ impl Termita {
                 },
                 &self.colors,
                 ui_text,
+                inner_radius,
             ));
         }
 
-        let content = column![bar, body];
+        // Un fondo bajo toda la ventana: pinta el margen y evita que, con escalas
+        // fraccionarias, se vea el escritorio por las juntas de las partes.
+        let frame = terminal_view::color(tab_bar::frame_color(&self.colors));
+        // El margen de arriba también mueve la ventana, como la barra.
+        let top = container(window_frame::drag_area(window, Fill)).height(margin);
+        let content = container(column![top, bar, body])
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding::new(margin).top(0))
+            .style(move |_theme| container::Style {
+                background: Some(frame.into()),
+                border: iced::border::rounded(corner_radius),
+                ..container::Style::default()
+            });
         let menu: Option<(Element<'_, Message>, Point)> = match state {
             Some(state) if state.app_menu => {
-                // Bajo la flecha, alineado con el borde derecho de la barra.
-                let x = (state.size.width - tab_bar::menu_width(ui_text) - tab_bar::BAR_PADDING)
-                    .max(0.0);
+                let x = tab_bar::menu_x(state.size.width - margin, ui_text);
                 Some((
                     tab_bar::app_menu(window, &self.colors, ui_text),
-                    Point::new(x, tab_size.height),
+                    Point::new(x, margin + tab_size.height),
                 ))
             }
             Some(state) => state.menu.as_ref().map(|(path, position)| {
@@ -1020,7 +1113,7 @@ impl Termita {
                 .filter(|state| state.about)
                 .map(|_| about::view(window, &self.colors, ui_text)),
         };
-        match overlay {
+        let content: Element<'_, Message> = match overlay {
             Some(overlay) => {
                 // Una capa que cubre la ventana: un clic fuera del menú o del
                 // diálogo lo cierra.
@@ -1031,7 +1124,9 @@ impl Termita {
                 stack![content, layer].into()
             }
             None => content.into(),
-        }
+        };
+        // Encima de todo, para poder redimensionar también con un menú abierto.
+        stack![content, window_frame::resize_edges(window, !maximized)].into()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1833,17 +1928,31 @@ impl Termita {
 
     fn estimate_terminal_size(&self, window_size: Size) -> TerminalSize {
         let padding = self.settings.value(Setting::Padding, &self.config) * 2.0;
+        let around = padding + self.window_margin() * 2.0;
         TerminalSize::from_pixels(
-            window_size.width - padding,
-            window_size.height - padding - self.tab_size().height,
+            window_size.width - around,
+            window_size.height - around - self.tab_size().height,
             self.metrics.width,
             self.metrics.height,
         )
     }
 
+    /// Margen entre el borde de las ventanas y su contenido.
+    fn window_margin(&self) -> f32 {
+        window_frame::margin(self.config.window.margin)
+    }
+
+    /// ¿Llevan las ventanas las esquinas redondeadas?
+    fn rounded_corners(&self) -> bool {
+        self.transparency && window_frame::corner_radius(self.config.window.corner_radius) > 0.0
+    }
+
     fn window_settings(&self, size: Size) -> window::Settings {
         window::Settings {
             size,
+            // Los botones y los bordes los pone Termita (`window_frame.rs`).
+            decorations: false,
+            transparent: self.rounded_corners(),
             exit_on_close_request: true,
             icon: window_icon(),
             platform_specific: window::settings::PlatformSpecific {

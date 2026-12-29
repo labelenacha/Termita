@@ -15,11 +15,16 @@ use crate::config::{ColorScheme, Config};
 use crate::keybindings::{Action, Keymap};
 use crate::plugin_panel::flat_button;
 use crate::settings::{Setting, Settings};
-use crate::sidebar::{Palette, row_style};
+use crate::sidebar::{BASE_TEXT_SIZE, Palette, row_style};
 use crate::terminal_view::color;
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 320.0;
+
+/// Ancho del panel con un tamaño de texto dado.
+pub fn width(text_size: f32) -> f32 {
+    WIDTH * text_size / BASE_TEXT_SIZE
+}
 const HEADER_HEIGHT: f32 = 30.0;
 
 /// Pestañas del panel de configuración.
@@ -59,6 +64,8 @@ pub fn view<'a>(
     content: SettingsContent<'a>,
     scheme: &ColorScheme,
     text_size: f32,
+    // Radio de la esquina de la ventana que toca el panel.
+    corner_radius: f32,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme, text_size);
 
@@ -148,10 +155,14 @@ pub fn view<'a>(
         scrollable(body).width(Fill).height(Fill),
         reset_all
     ])
-    .width(Length::Fixed(palette.scale(WIDTH)))
+    .width(Length::Fixed(width(text_size)))
     .height(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(color(palette.background))),
+        border: Border {
+            radius: iced::border::bottom_right(corner_radius),
+            ..Border::default()
+        },
         ..container::Style::default()
     })
     .into()

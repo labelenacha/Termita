@@ -126,6 +126,8 @@ pub fn view<'a>(
     width: f32,
     scheme: &ColorScheme,
     text_size: f32,
+    // Radio de la esquina de la ventana que toca el panel.
+    corner_radius: f32,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme, text_size);
     let SidebarContent {
@@ -173,6 +175,10 @@ pub fn view<'a>(
         .height(Fill)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.background))),
+            border: Border {
+                radius: iced::border::bottom_left(corner_radius),
+                ..Border::default()
+            },
             ..container::Style::default()
         });
     // La posición del puntero sirve para colocar el menú contextual.
@@ -576,6 +582,10 @@ pub struct ToggleIcon {
 
 /// Tamaño del icono en píxeles lógicos.
 pub const ICON_SIZE: Size = Size::new(18.0, 14.0);
+/// Margen a cada lado del icono en su botón.
+const TOGGLE_PADDING: f32 = 8.0;
+/// Ancho del botón que abre o cierra el panel.
+pub const TOGGLE_WIDTH: f32 = ICON_SIZE.width + TOGGLE_PADDING * 2.0;
 
 impl<M> Program<M> for ToggleIcon {
     type State = ();
@@ -734,7 +744,7 @@ pub fn toggle_button<'a>(
     .height(ICON_SIZE.height);
 
     button(icon)
-        .padding([5, 8])
+        .padding([5.0, TOGGLE_PADDING])
         .on_press(Message::ToggleSidebar(window))
         .style(move |_theme, status| row_style(status, false, palette))
         .into()

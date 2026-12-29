@@ -94,6 +94,10 @@ pub struct WindowConfig {
     pub height: f32,
     /// Margen interior alrededor del área del terminal.
     pub padding: f32,
+    /// Margen entre el borde de la ventana y todo su contenido.
+    pub margin: f32,
+    /// Radio de las esquinas de la ventana (0 = rectas).
+    pub corner_radius: f32,
 }
 
 impl Default for WindowConfig {
@@ -102,6 +106,8 @@ impl Default for WindowConfig {
             width: 960.0,
             height: 600.0,
             padding: 8.0,
+            margin: 8.0,
+            corner_radius: 10.0,
         }
     }
 }

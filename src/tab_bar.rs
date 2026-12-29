@@ -7,15 +7,18 @@
 //! - Clic derecho: saca la pestaña a una ventana nueva.
 //! - Clic central o `×`: cierra la pestaña.
 //! - `+`: abre una pestaña nueva.
-//! - Flecha del extremo derecho: abre el menú de Termita (configuración,
+//! - Hueco libre: arrastrarlo mueve la ventana; doble clic la maximiza.
+//! - Flecha de la derecha: abre el menú de Termita (configuración,
 //!   plugins, información). «Configuración» y «Plugins» abren su panel
 //!   derecho; «Acerca de», un diálogo centrado (`about.rs`).
+//! - Extremo derecho: minimizar, maximizar y cerrar (`window_frame.rs`), porque
+//!   la ventana no lleva la decoración del sistema.
 //!
 //! El ancho de las pestañas y el alto de la barra son ajustes ([`TabSize`]).
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, column, container, mouse_area, row, text};
+use iced::widget::{Space, button, column, container, mouse_area, row, stack, text};
 use iced::{
     Alignment, Background, Border, Element, Fill, Length, Point, Rectangle, Renderer, Size, Theme,
     mouse, window,
@@ -26,6 +29,7 @@ use crate::config::{ColorScheme, Rgb};
 use crate::session::SessionId;
 use crate::sidebar::{self, BASE_TEXT_SIZE};
 use crate::terminal_view::color;
+use crate::window_frame;
 
 /// Tamaño de las pestañas, en píxeles lógicos.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,8 +49,17 @@ const TITLE_CHARS_PER_PIXEL: f32 = 26.0 / 230.0;
 const TAB_RADIUS: f32 = 9.0;
 /// Ancho del menú de Termita.
 const MENU_WIDTH: f32 = 200.0;
-/// Margen horizontal de la barra (el menú se alinea con él).
-pub const BAR_PADDING: f32 = 4.0;
+/// Margen de la barra: a la izquierda y entre la flecha del menú y los botones
+/// de la ventana.
+const BAR_PADDING: f32 = 4.0;
+/// Separación entre las pestañas.
+const TAB_SPACING: f32 = 1.0;
+/// Hueco entre el botón del panel lateral y las pestañas.
+const TOGGLE_GAP: f32 = 4.0;
+/// Margen a cada lado de la flecha del menú.
+const MENU_PADDING: f32 = 9.0;
+/// Hueco para mover la ventana que queda aunque las pestañas llenen la barra.
+const MIN_DRAG_WIDTH: f32 = 32.0;
 
 /// Entradas del menú de Termita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +82,130 @@ impl MenuItem {
 }
 
 /// Ancho del menú de Termita con un tamaño de texto dado.
-pub fn menu_width(text_size: f32) -> f32 {
+fn menu_width(text_size: f32) -> f32 {
     MENU_WIDTH * text_size / BASE_TEXT_SIZE
+}
+
+/// Color del marco de la ventana: el de la barra.
+pub fn frame_color(scheme: &ColorScheme) -> Rgb {
+    Palette::from_scheme(scheme, BASE_TEXT_SIZE).bar
+}
+
+/// Posición horizontal del menú de Termita: bajo la flecha, alineado con su
+/// borde derecho. `right_edge` es donde termina la barra.
+pub fn menu_x(right_edge: f32, text_size: f32) -> f32 {
+    let right = right_edge - window_frame::CONTROLS_WIDTH - BAR_PADDING;
+    (right - menu_width(text_size)).max(0.0)
+}
+
+/// Radio de las esquinas del terminal y de su unión con la pestaña activa.
+const JOIN_RADIUS: f32 = 10.0;
+
+/// Cómo se une el terminal con la pestaña activa, que queda justo encima. Todo
+/// en píxeles desde el borde izquierdo del contenido de la ventana.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalJoin {
+    /// Bordes de la pestaña activa.
+    tab: (f32, f32),
+    /// Radio de la curva que ensancha la pestaña hacia el terminal, a cada lado
+    /// (0 si a ese lado no hay terminal debajo).
+    flare: (f32, f32),
+    /// Radio de las esquinas superiores del terminal.
+    pub corners: (f32, f32),
+}
+
+impl TerminalJoin {
+    /// `terminal` son los bordes izquierdo y derecho del terminal y `width`, el
+    /// ancho del contenido de la ventana.
+    pub fn new(
+        active: usize,
+        has_sidebar: bool,
+        size: TabSize,
+        terminal: (f32, f32),
+        width: f32,
+    ) -> Self {
+        let first = if has_sidebar {
+            BAR_PADDING + sidebar::TOGGLE_WIDTH + TOGGLE_GAP + TAB_SPACING
+        } else {
+            BAR_PADDING
+        };
+        // Las pestañas que no caben se recortan donde acaba su hueco.
+        let end = width
+            - window_frame::CONTROLS_WIDTH
+            - BAR_PADDING
+            - (DOWN_ICON_SIZE.width + MENU_PADDING * 2.0)
+            - MIN_DRAG_WIDTH;
+        let left = first + active as f32 * (size.width + TAB_SPACING);
+        let tab = (left.min(end), (left + size.width).min(end));
+
+        // En cada lado, el hueco entre la pestaña y el borde del terminal se
+        // reparte: primero la curva y, con lo que quede, la esquina.
+        let split = |gap: f32| {
+            let flare = gap.clamp(0.0, JOIN_RADIUS);
+            (flare, (gap - flare).clamp(0.0, JOIN_RADIUS))
+        };
+        // Si la pestaña no está sobre el terminal (cae sobre un panel), no hay
+        // unión y las esquinas van enteras.
+        let (left, right) = if tab.1 <= terminal.0 || tab.0 >= terminal.1 {
+            ((0.0, JOIN_RADIUS), (0.0, JOIN_RADIUS))
+        } else {
+            (split(tab.0 - terminal.0), split(terminal.1 - tab.1))
+        };
+        Self {
+            tab,
+            flare: (left.0, right.0),
+            corners: (left.1, right.1),
+        }
+    }
+}
+
+/// Dibuja las curvas que unen la pestaña activa con el terminal.
+struct Flares {
+    join: TerminalJoin,
+    color: Rgb,
+}
+
+impl<M> Program<M> for Flares {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let bottom = bounds.height;
+        // Lado de la pestaña, hacia dónde se abre la curva y su radio.
+        for (edge, outwards, radius) in [
+            (self.join.tab.0, -1.0, self.join.flare.0),
+            (self.join.tab.1, 1.0, self.join.flare.1),
+        ] {
+            if radius <= 0.0 {
+                continue;
+            }
+            // El lienzo empieza tras el margen de la barra.
+            let edge = edge - BAR_PADDING;
+            // Un cuarto de círculo con una curva de Bézier.
+            let handle = radius * (1.0 - 0.5523);
+            let path = Path::new(|path| {
+                path.move_to(Point::new(edge + outwards * radius, bottom));
+                path.bezier_curve_to(
+                    Point::new(edge + outwards * handle, bottom),
+                    Point::new(edge, bottom - handle),
+                    Point::new(edge, bottom - radius),
+                );
+                // Se mete 1 px en la pestaña para no dejar junta.
+                path.line_to(Point::new(edge - outwards, bottom - radius));
+                path.line_to(Point::new(edge - outwards, bottom));
+                path.close();
+            });
+            frame.fill(&path, color(self.color));
+        }
+        vec![frame.into_geometry()]
+    }
 }
 
 /// Lo que la barra necesita saber de cada pestaña.
@@ -106,25 +241,45 @@ impl Palette {
     }
 }
 
+/// Estado de la ventana que se refleja en la barra.
+#[derive(Debug, Clone, Copy)]
+pub struct BarState {
+    /// Estado del panel lateral, o `None` si no hay ningún plugin de panel
+    /// activo (carpetas, historial; entonces no se muestra su botón).
+    pub sidebar_open: Option<bool>,
+    pub menu_open: bool,
+    pub maximized: bool,
+    /// Radio de las esquinas de la ventana (0 = rectas).
+    pub corner_radius: f32,
+    pub join: TerminalJoin,
+}
+
 pub fn view<'a>(
     window: window::Id,
     tabs: Vec<TabLabel>,
     active: usize,
-    // Estado del panel lateral, o `None` si no hay ningún plugin de panel
-    // activo (carpetas, historial; entonces no se muestra su botón).
-    sidebar_open: Option<bool>,
-    menu_open: bool,
+    state: BarState,
     size: TabSize,
     scheme: &ColorScheme,
 ) -> Element<'a, Message> {
+    let BarState {
+        sidebar_open,
+        menu_open,
+        maximized,
+        corner_radius,
+        join,
+    } = state;
     let palette = Palette::from_scheme(scheme, size.text_size);
 
-    let mut bar = row![].spacing(1).height(Fill).align_y(Alignment::End);
+    let mut bar = row![]
+        .spacing(TAB_SPACING)
+        .height(Fill)
+        .align_y(Alignment::End);
     if let Some(open) = sidebar_open {
         bar = bar.push(
             container(sidebar::toggle_button(window, open, scheme))
                 .height(Fill)
-                .padding(iced::Padding::ZERO.right(4))
+                .padding(iced::Padding::ZERO.right(TOGGLE_GAP))
                 .align_y(Alignment::Center),
         );
     }
@@ -140,7 +295,9 @@ pub fn view<'a>(
     .padding([2, 10])
     .on_press(Message::NewTab(window))
     .style(move |_theme, status| flat_button(status, palette));
-    bar = bar.push(container(new_tab).height(Fill).align_y(Alignment::Center));
+    bar = bar
+        .push(container(new_tab).height(Fill).align_y(Alignment::Center))
+        .push(window_frame::drag_area(window, Fill));
 
     let menu = button(
         canvas::Canvas::new(DownIcon {
@@ -153,7 +310,7 @@ pub fn view<'a>(
         .width(DOWN_ICON_SIZE.width)
         .height(DOWN_ICON_SIZE.height),
     )
-    .padding([8, 9])
+    .padding([8.0, MENU_PADDING])
     .on_press(Message::ToggleAppMenu(window))
     .style(move |_theme, status| {
         // Mientras el menú está abierto, la flecha se ve pulsada.
@@ -165,20 +322,39 @@ pub fn view<'a>(
         flat_button(status, palette)
     });
 
-    // Las pestañas ocupan el espacio libre; la flecha queda siempre a la derecha.
+    let flares = canvas::Canvas::new(Flares {
+        join,
+        color: palette.active,
+    })
+    .width(Fill)
+    .height(Fill);
+
+    // Las pestañas ocupan el espacio libre; la flecha y los
+    // botones de la ventana quedan siempre a la derecha.
     let content = row![
-        container(bar).width(Fill).height(Fill).clip(true),
-        container(menu).height(Fill).align_y(Alignment::Center),
+        container(stack![bar, flares])
+            .width(Fill)
+            .height(Fill)
+            .clip(true),
+        window_frame::drag_area(window, MIN_DRAG_WIDTH),
+        container(menu)
+            .height(Fill)
+            .padding(iced::Padding::ZERO.right(BAR_PADDING))
+            .align_y(Alignment::Center),
+        window_frame::controls(window, maximized, scheme, palette.bar, corner_radius),
     ]
-    .spacing(4)
     .height(Fill);
 
     container(content)
         .width(Fill)
         .height(size.height)
-        .padding([0.0, BAR_PADDING])
+        .padding(iced::Padding::ZERO.left(BAR_PADDING))
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.bar))),
+            border: Border {
+                radius: iced::border::top(corner_radius),
+                ..Border::default()
+            },
             ..container::Style::default()
         })
         .into()
@@ -363,7 +539,46 @@ pub fn truncate(title: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate;
+    use super::*;
+
+    const SIZE: TabSize = TabSize {
+        width: 230.0,
+        height: 32.0,
+        text_size: 13.0,
+    };
+    const R: f32 = JOIN_RADIUS;
+
+    #[test]
+    fn la_pestana_se_une_al_terminal_por_los_dos_lados() {
+        let join = TerminalJoin::new(0, true, SIZE, (0.0, 944.0), 944.0);
+        assert_eq!(join.tab, (43.0, 273.0));
+        assert_eq!(join.flare, (R, R));
+        assert_eq!(join.corners, (R, R));
+    }
+
+    #[test]
+    fn pegada_al_borde_la_esquina_cede_el_sitio_a_la_union() {
+        let join = TerminalJoin::new(0, false, SIZE, (0.0, 944.0), 944.0);
+        assert_eq!(join.flare, (BAR_PADDING, R));
+        assert_eq!(join.corners, (0.0, R));
+    }
+
+    #[test]
+    fn con_el_panel_abierto_depende_de_donde_caiga_la_pestana() {
+        // A caballo entre el panel y el terminal: sin esquina ni curva a la izquierda.
+        let join = TerminalJoin::new(0, true, SIZE, (260.0, 944.0), 944.0);
+        assert_eq!((join.flare.0, join.corners.0), (0.0, 0.0));
+        // Entera sobre el panel: el terminal conserva sus dos esquinas.
+        let join = TerminalJoin::new(0, true, SIZE, (300.0, 944.0), 944.0);
+        assert_eq!((join.flare, join.corners), ((0.0, 0.0), (R, R)));
+    }
+
+    #[test]
+    fn una_pestana_que_no_cabe_se_recorta() {
+        let join = TerminalJoin::new(9, true, SIZE, (0.0, 944.0), 944.0);
+        assert!(join.tab.1 < 944.0 - window_frame::CONTROLS_WIDTH);
+        assert_eq!(join.corners.1, R);
+    }
 
     #[test]
     fn recorta_titulos_largos() {

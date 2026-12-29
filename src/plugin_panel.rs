@@ -23,13 +23,18 @@ use crate::block_styles::{BlockShape, BlockStyle, BlockStyleEntry, BlockStyleId}
 use crate::config::{ColorScheme, Rgb};
 use crate::fonts;
 use crate::plugins::{Plugin, PluginStates};
-use crate::sidebar::{Palette, row_style};
+use crate::sidebar::{BASE_TEXT_SIZE, Palette, row_style};
 use crate::store_panel::{self, StoreContent};
 use crate::terminal_view::color;
 use crate::themes::{self, ThemeEntry, ThemeId};
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
+
+/// Ancho del panel con un tamaño de texto dado.
+pub fn width(text_size: f32) -> f32 {
+    WIDTH * text_size / BASE_TEXT_SIZE
+}
 
 /// Pestañas del panel derecho.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +92,8 @@ pub fn view<'a>(
     content: PanelContent<'a>,
     scheme: &ColorScheme,
     text_size: f32,
+    // Radio de la esquina de la ventana que toca el panel.
+    corner_radius: f32,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme, text_size);
     let PanelContent {
@@ -213,6 +220,7 @@ pub fn view<'a>(
             return panel(
                 column![header, store_panel::view(window, store, palette)],
                 palette,
+                corner_radius,
             );
         }
         PanelTab::Fonts => font_list(fonts, active_font, default_font, palette),
@@ -230,7 +238,7 @@ pub fn view<'a>(
         .on_scroll(move |viewport| Message::PanelScrolled(window, viewport.absolute_offset().y))
         .width(Fill)
         .height(Fill);
-    panel(column![header, search, list], palette)
+    panel(column![header, search, list], palette, corner_radius)
 }
 
 /// Identificador de la lista desplazable del panel (para volver arriba).
@@ -276,12 +284,21 @@ pub fn visible_range(heights: &[f32], scroll: f32, height: f32) -> VisibleRows {
 }
 
 /// Marco común de todas las pestañas del panel.
-fn panel<'a>(content: Column<'a, Message>, palette: Palette) -> Element<'a, Message> {
+fn panel<'a>(
+    content: Column<'a, Message>,
+    palette: Palette,
+    // Radio de la esquina de la ventana que toca el panel.
+    corner_radius: f32,
+) -> Element<'a, Message> {
     container(content)
-        .width(Length::Fixed(palette.scale(WIDTH)))
+        .width(Length::Fixed(width(palette.text_size)))
         .height(Fill)
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(palette.background))),
+            border: Border {
+                radius: iced::border::bottom_right(corner_radius),
+                ..Border::default()
+            },
             ..container::Style::default()
         })
         .into()

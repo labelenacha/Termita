@@ -25,6 +25,7 @@ mod store_panel;
 mod tab_bar;
 mod terminal_view;
 mod themes;
+mod window_frame;
 mod workspace;
 
 use app::Termita;
@@ -47,6 +48,7 @@ fn main() -> iced::Result {
     .title(Termita::title)
     .subscription(Termita::subscription)
     .theme(Termita::theme)
+    .style(Termita::style)
     .antialiasing(true)
     .run()
 }
