@@ -25,6 +25,7 @@ use crate::file_tree::{FileTree, Row};
 use crate::history::{Entry as HistoryEntry, History};
 use crate::plugins::Plugin;
 use crate::terminal_view::color;
+use crate::translucency::Translucency;
 use jiff::tz::TimeZone;
 
 /// Tamaño de texto de la interfaz para el que están pensadas las medidas
@@ -124,6 +125,8 @@ pub struct Palette {
     pub accent: Rgb,
     /// Tamaño del texto de la interfaz (ajuste del menú de configuración).
     pub text_size: f32,
+    /// Opacidad del panel (los menús y diálogos son siempre opacos).
+    pub translucency: Translucency,
 }
 
 impl Palette {
@@ -138,6 +141,14 @@ impl Palette {
             selected: scheme.selection_background,
             accent: scheme.normal[4],
             text_size,
+            translucency: Translucency::OPAQUE,
+        }
+    }
+
+    pub fn with_translucency(self, translucency: Translucency) -> Self {
+        Self {
+            translucency,
+            ..self
         }
     }
 
@@ -197,8 +208,9 @@ pub fn view<'a>(
     text_size: f32,
     // Radio de la esquina de la ventana que toca el panel.
     corner_radius: f32,
+    translucency: Translucency,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme, text_size);
+    let palette = Palette::from_scheme(scheme, text_size).with_translucency(translucency);
     let SidebarContent {
         tabs,
         active,
@@ -243,7 +255,10 @@ pub fn view<'a>(
         .width(Length::Fixed(width))
         .height(Fill)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(palette.background))),
+            background: palette
+                .translucency
+                .same(palette.background)
+                .map(Background::Color),
             border: Border {
                 radius: iced::border::bottom_left(corner_radius),
                 ..Border::default()

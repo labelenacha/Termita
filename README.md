@@ -34,6 +34,7 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 - **Tienda de plugins.** Instala paso a paso los temas que elijas de la colección de [Gogh](https://github.com/Gogh-Co/Gogh).
 - **Enlaces.** `Ctrl` + clic abre las URL y los hipervínculos del terminal.
 - **Ajustes desde la interfaz.** Tamaños, márgenes y atajos de teclado se modifican en un panel, con efecto inmediato.
+- **Barra y paneles translúcidos.** Dejan ver el escritorio desenfocado mientras el terminal sigue opaco. La opacidad se elige en **Apariencia**.
 - **Animaciones suaves.** Las pestañas se despliegan y se pliegan, y los paneles se deslizan, para que se vea qué ha cambiado. Se ajustan o se quitan en `config.toml`.
 - **Bajo consumo de memoria.** Dibuja por software de forma predeterminada; el uso de la GPU es opcional.
 
@@ -238,6 +239,8 @@ height = 600.0
 padding = 14.0               # margen interior del terminal
 margin = 8.0                 # separación entre el borde de la ventana y todo el contenido (0–40)
 corner_radius = 10.0         # esquinas redondeadas (0–24; 0 = rectas); solo en Wayland y con "software"
+opacity = 70.0               # % de opacidad de la barra, los paneles y el margen (30–100); mismos requisitos
+blur = true                  # desenfocar el fondo que se ve a través de ellos, si el compositor lo admite
 
 [sidebar]
 width = 260.0
@@ -324,6 +327,12 @@ background = "#1d1f21"
 foreground = "#c5c8c6"
 normal = ["#282a2e", "#a54242", "#8c9440", "#de935f", "#5f819d", "#85678f", "#5e8d87", "#707880"]
 ```
+
+### Transparencia
+
+Panel de configuración → **Apariencia** → **Opacidad de la barra y los paneles**. De fábrica está al 70 %; con un 100 % todo es opaco. **Desenfocar el fondo** decide si lo que se ve a través de ellos aparece desenfocado. El terminal siempre es opaco.
+
+Requiere Wayland y el dibujo por software (el predeterminado); si no, estos ajustes no aparecen. El desenfoque lo aplica el escritorio y necesita que admita el protocolo `ext-background-effect-v1`, como las versiones recientes de KDE Plasma. Sin él, el fondo se ve nítido.
 
 ### Estilos de bloques
 

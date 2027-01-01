@@ -7,16 +7,17 @@
 //! todas las ventanas; la app los guarda en `settings.toml`.
 
 use iced::widget::text::Shaping;
-use iced::widget::{Space, button, column, container, row, scrollable, slider, text};
+use iced::widget::{Space, button, column, container, row, scrollable, slider, text, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Length, window};
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Config};
 use crate::keybindings::{Action, Keymap};
-use crate::plugin_panel::flat_button;
+use crate::plugin_panel::{card_style, flat_button, toggler_style};
 use crate::settings::{Setting, Settings};
 use crate::sidebar::{BASE_TEXT_SIZE, Palette, row_style};
 use crate::terminal_view::color;
+use crate::translucency::Translucency;
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 320.0;
@@ -57,6 +58,8 @@ pub struct SettingsContent<'a> {
     pub trail: bool,
     /// Plugin «Power type» activo: se muestran sus ajustes.
     pub power: bool,
+    /// ¿Puede ser transparente la ventana? Si no, no se muestran sus ajustes.
+    pub transparency: bool,
 }
 
 pub fn view<'a>(
@@ -66,8 +69,9 @@ pub fn view<'a>(
     text_size: f32,
     // Radio de la esquina de la ventana que toca el panel.
     corner_radius: f32,
+    translucency: Translucency,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme, text_size);
+    let palette = Palette::from_scheme(scheme, text_size).with_translucency(translucency);
 
     let tabs = SettingsTab::ALL
         .into_iter()
@@ -101,9 +105,23 @@ pub fn view<'a>(
                     Setting::ALL
                         .into_iter()
                         .filter(|setting| {
-                            !Setting::TRAIL.contains(setting) && !Setting::POWER.contains(setting)
+                            !Setting::TRAIL.contains(setting)
+                                && !Setting::POWER.contains(setting)
+                                && *setting != Setting::Opacity
                         })
                         .map(card),
+                )
+                .extend(
+                    content
+                        .transparency
+                        .then(|| {
+                            [
+                                card(Setting::Opacity),
+                                blur_card(content.settings, content.config, palette),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
                 )
                 .spacing(6)
                 .padding([0, 8]);
@@ -158,7 +176,10 @@ pub fn view<'a>(
     .width(Length::Fixed(width(text_size)))
     .height(Fill)
     .style(move |_theme| container::Style {
-        background: Some(Background::Color(color(palette.background))),
+        background: palette
+            .translucency
+            .same(palette.background)
+            .map(Background::Color),
         border: Border {
             radius: iced::border::bottom_right(corner_radius),
             ..Border::default()
@@ -288,6 +309,30 @@ fn setting_card<'a>(
     )
 }
 
+/// Interruptor del desenfoque de lo que se ve a través de la ventana.
+fn blur_card<'a>(settings: &Settings, config: &Config, palette: Palette) -> Element<'a, Message> {
+    let mut title = row![
+        text("Desenfocar el fondo")
+            .size(palette.text_size)
+            .color(color(palette.text))
+            .width(Fill),
+        toggler(settings.blur(config))
+            .size(16)
+            .on_toggle(Message::SetBlur)
+            .style(move |_theme, status| toggler_style(status, palette)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if settings.is_blur_changed() {
+        title = title.push(reset_button(Message::ResetBlur, palette));
+    }
+    let description =
+        text("Solo se nota con menos del 100 % de opacidad y si el escritorio lo admite.")
+            .size(palette.text_size - 2.0)
+            .color(color(palette.dim_text));
+    card(column![title, description].spacing(6).into(), palette)
+}
+
 fn shortcuts<'a>(
     window: window::Id,
     content: &SettingsContent<'a>,
@@ -350,19 +395,10 @@ fn shortcuts<'a>(
 }
 
 fn card<'a>(content: Element<'a, Message>, palette: Palette) -> Element<'a, Message> {
-    let surface = palette.background.mix(palette.text, 0.05);
     container(content)
         .width(Fill)
         .padding([8, 10])
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(surface))),
-            border: Border {
-                color: color(palette.text.mix(palette.background, 0.88)),
-                width: 1.0,
-                radius: 5.0.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(move |_theme| card_style(palette))
         .into()
 }
 

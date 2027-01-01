@@ -75,3 +75,8 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Pestaña «Tienda» en el panel derecho, siempre disponible, con una ficha por funcionalidad instalable.
 - Primera ficha: temas de Gogh. Asistente paso a paso (conectar, descargar, traducir, elegir, instalar) con buscador, selección, cancelación y reintento; después permite cambiar la selección, actualizar y desinstalar.
 - Los temas se instalan en `~/.config/termita/themes/gogh/`, separados de los propios. Termita solo se conecta cuando el usuario lo pide.
+
+## Hito 13 — Barra y paneles translúcidos (COMPLETADO)
+- Barra de pestañas, paneles laterales y margen de la ventana translúcidos, con el terminal opaco; opacidad en Configuración → Apariencia (`[window] opacity`, 70 % de fábrica).
+- Desenfoque del fondo pedido al compositor con `ext-background-effect-v1`, ceñido a las esquinas redondeadas y con su interruptor (`[window] blur`).
+- Solo en Wayland con dibujo por software, como las esquinas redondeadas.

@@ -98,6 +98,10 @@ pub struct WindowConfig {
     pub margin: f32,
     /// Radio de las esquinas de la ventana (0 = rectas).
     pub corner_radius: f32,
+    /// Opacidad de la barra, los paneles y el margen, en porcentaje.
+    pub opacity: f32,
+    /// Desenfocar lo que se ve a través de la ventana.
+    pub blur: bool,
 }
 
 impl Default for WindowConfig {
@@ -108,6 +112,8 @@ impl Default for WindowConfig {
             padding: 14.0,
             margin: 8.0,
             corner_radius: 10.0,
+            opacity: 70.0,
+            blur: true,
         }
     }
 }
@@ -405,6 +411,14 @@ mod tests {
         let config = Config::from_toml("[power_type]\ncount = 20.0").unwrap();
         assert_eq!(config.power_type.count, 20.0);
         assert_eq!(config.power_type.life, 600.0);
+    }
+
+    #[test]
+    fn parsea_la_transparencia() {
+        let config = Config::from_toml("[window]\nopacity = 85\nblur = false").unwrap();
+        assert_eq!((config.window.opacity, config.window.blur), (85.0, false));
+        let fabrica = WindowConfig::default();
+        assert_eq!((fabrica.opacity, fabrica.blur), (70.0, true));
     }
 
     #[test]

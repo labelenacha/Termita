@@ -2,6 +2,7 @@
 
 mod about;
 mod app;
+mod background_blur;
 mod block_styles;
 mod blocks;
 mod colors;
@@ -28,6 +29,7 @@ mod tab_bar;
 mod tab_strip;
 mod terminal_view;
 mod themes;
+mod translucency;
 mod window_frame;
 mod workspace;
 

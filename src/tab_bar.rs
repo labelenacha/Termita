@@ -34,6 +34,7 @@ use crate::session::SessionId;
 use crate::sidebar::{self, BASE_TEXT_SIZE};
 use crate::tab_strip::{self, StripState, TAB_SPACING, TabStrip};
 use crate::terminal_view::color;
+use crate::translucency::Translucency;
 use crate::window_frame;
 
 /// Tamaño de las pestañas, en píxeles lógicos.
@@ -297,6 +298,11 @@ impl TabLabel {
     }
 }
 
+/// Cuánto se oscurece el fondo del terminal para pintar la barra.
+const BAR_SHADE: f32 = 0.35;
+/// Lo mismo para las pestañas en segundo plano.
+const INACTIVE_SHADE: f32 = 0.27;
+
 /// Colores de la barra, derivados de la paleta del terminal.
 #[derive(Clone, Copy)]
 struct Palette {
@@ -308,18 +314,21 @@ struct Palette {
     dim_text: Rgb,
     /// Tamaño del texto de la interfaz.
     text_size: f32,
+    /// Opacidad de la barra (el menú es siempre opaco).
+    translucency: Translucency,
 }
 
 impl Palette {
     fn from_scheme(scheme: &ColorScheme, text_size: f32) -> Self {
         let black = Rgb::new(0, 0, 0);
         Self {
-            bar: scheme.background.mix(black, 0.35),
+            bar: scheme.background.mix(black, BAR_SHADE),
             active: scheme.background,
-            inactive: scheme.background.mix(black, 0.27),
+            inactive: scheme.background.mix(black, INACTIVE_SHADE),
             text: scheme.foreground,
             dim_text: scheme.foreground.mix(scheme.background, 0.45),
             text_size,
+            translucency: Translucency::OPAQUE,
         }
     }
 }
@@ -334,6 +343,7 @@ pub struct BarState {
     pub maximized: bool,
     /// Radio de las esquinas de la ventana (0 = rectas).
     pub corner_radius: f32,
+    pub translucency: Translucency,
     pub join: TerminalJoin,
     pub strip: StripState,
 }
@@ -352,10 +362,14 @@ pub fn view<'a>(
         menu_open,
         maximized,
         corner_radius,
+        translucency,
         join,
         strip,
     } = state;
-    let palette = Palette::from_scheme(scheme, size.text_size);
+    let palette = Palette {
+        translucency,
+        ..Palette::from_scheme(scheme, size.text_size)
+    };
 
     let mut bar = row![]
         .spacing(TAB_SPACING)
@@ -369,6 +383,7 @@ pub fn view<'a>(
                 .align_y(Alignment::Center),
         );
     }
+    let dragged = strip.dragged.map(|(index, _)| index);
     let ids: Vec<Option<SessionId>> = tabs.iter().map(|tab| tab.id).collect();
     let tabs = tabs
         .into_iter()
@@ -377,6 +392,7 @@ pub fn view<'a>(
             tab_view(
                 tab,
                 (Some(index) == active).then_some(join.tab_corners),
+                dragged == Some(index),
                 size,
                 palette,
             )
@@ -460,7 +476,10 @@ pub fn view<'a>(
         .height(size.height)
         .padding(iced::Padding::ZERO.left(BAR_PADDING))
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(palette.bar))),
+            background: palette
+                .translucency
+                .same(palette.bar)
+                .map(Background::Color),
             border: Border {
                 radius: iced::border::top(corner_radius),
                 ..Border::default()
@@ -474,6 +493,8 @@ fn tab_view<'a>(
     tab: TabLabel,
     // Radio de sus esquinas inferiores si es la activa; `None` si no lo es.
     active: Option<(f32, f32)>,
+    // Arrastrada pasa por encima de otras: se pinta opaca.
+    dragged: bool,
     size: TabSize,
     palette: Palette,
 ) -> Element<'a, Message> {
@@ -520,11 +541,18 @@ fn tab_view<'a>(
         .width(Length::Fixed(tab.width(size)))
         .height(Length::Fixed(size.height - TAB_TOP))
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(if is_active {
-                palette.active
+            background: Some(Background::Color(if is_active {
+                color(palette.active)
+            } else if dragged {
+                color(palette.inactive)
             } else {
-                palette.inactive
-            }))),
+                // Sobre la barra da el mismo color que `inactive`.
+                palette.translucency.tint(
+                    palette.inactive,
+                    palette.active,
+                    (BAR_SHADE - INACTIVE_SHADE) / BAR_SHADE,
+                )
+            })),
             border: Border {
                 radius: iced::border::top(TAB_RADIUS)
                     .bottom_left(bottom.0)
