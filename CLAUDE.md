@@ -100,3 +100,14 @@ cargo fmt            # formatear
 - Tests unitarios para la lógica que no depende de la ventana (parsing, estado del terminal, árbol de carpetas, carga de plugins).
 - Mantener actualizado `HITOS.md` al completar tareas de un hito. El `README.md` es para usuarios: documenta ahí las funciones nuevas, sin mencionar hitos.
 - Commits: no añadir la línea `Co-Authored-By` (ni ninguna otra atribución a Claude) en los mensajes de commit ni en los PR.
+
+## Entrega de cambios
+
+Al terminar cada cambio, sin esperar a que se pida:
+
+1. Trabajar en una rama aparte, nunca directamente en `main`.
+2. Comprobar que pasan `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`, y hacer commit de todo en esa rama.
+3. Hacer merge de la rama a `main` y subir `main` al remoto (`git push origin main`).
+4. Ejecutar `make install` para dejar instalada la versión nueva en este equipo.
+
+Si las comprobaciones fallan o el merge tiene conflictos que no sean triviales, parar y avisar antes de seguir.
