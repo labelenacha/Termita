@@ -1,6 +1,6 @@
 # Barra y paneles translúcidos — diseño corto
 
-Estado: aprobado el 2027-01-01. Sin implementar ni probado con un prototipo.
+Estado: aprobado el 2027-01-01. Prototipo probado en KWin 6.8.4 (rama `prueba-desenfoque`): el desenfoque funciona sobre la superficie de `winit`, y cerrar una de dos ventanas desde el compositor no afecta a la otra. Una región sin recortar asoma por las esquinas redondeadas.
 
 ## Intención
 Que Termita tenga el aspecto medio acrílico de Dolphin (Kvantum, WhiteSurDark) sin perder legibilidad en el terminal: se ve el escritorio, desenfocado, a través de la barra y los paneles.
