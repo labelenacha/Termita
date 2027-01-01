@@ -4,8 +4,8 @@
 //!   extremo derecho de la barra de pestañas.
 //! - [`drag_area`]: hueco de la barra desde el que se mueve la ventana; con
 //!   doble clic se maximiza o se restaura.
-//! - [`rounded_corners_supported`]: si la ventana puede ser transparente, y así
-//!   tener las esquinas redondeadas.
+//! - [`transparency_supported`]: si la ventana puede ser transparente, y así
+//!   tener las esquinas redondeadas y la barra y los paneles translúcidos.
 //! - [`resize_edges`]: franja invisible en los bordes que redimensiona la
 //!   ventana (desactivada mientras está maximizada).
 
@@ -46,10 +46,9 @@ const CONTROL_RADIUS: f32 = 4.0;
 /// Radio máximo de las esquinas de la ventana.
 const MAX_CORNER_RADIUS: f32 = 24.0;
 
-/// ¿Se pueden redondear las esquinas? Hace falta una ventana transparente, que
-/// solo está garantizada en Wayland y dibujando por software (con el parche de
+/// ¿Puede ser transparente la ventana? Solo está garantizado en Wayland y dibujando por software (con el parche de
 /// `vendor/softbuffer`); con la GPU puede salir vacía o translúcida.
-pub fn rounded_corners_supported() -> bool {
+pub fn transparency_supported() -> bool {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
     // `main` siempre define `ICED_BACKEND`, salvo que ya lo hiciera el usuario.
     let software = std::env::var("ICED_BACKEND").is_ok_and(|value| value.starts_with("tiny"));

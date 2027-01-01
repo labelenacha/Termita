@@ -51,6 +51,7 @@ use crate::terminal_view::{
     self, CellMetrics, PowerOptions, SelectionEvent, TerminalView, TrailOptions,
 };
 use crate::themes::{self, ThemeEntry, ThemeId};
+use crate::translucency::Translucency;
 use crate::window_frame::{self, FrameAction};
 use crate::workspace::Workspace;
 
@@ -104,7 +105,8 @@ pub struct Termita {
     windows: HashMap<window::Id, WindowState>,
     /// Pestaña que se está arrastrando, si hay alguna.
     drag: Option<Drag>,
-    /// ¿Admiten transparencia las ventanas? (para redondear las esquinas).
+    /// ¿Admiten transparencia las ventanas? (esquinas redondeadas, barra y
+    /// paneles translúcidos).
     transparency: bool,
     /// Momento del último mensaje. Las animaciones se dibujan y se dan por
     /// terminadas con este mismo reloj, para no dejar ninguna a medias.
@@ -419,6 +421,9 @@ pub enum Message {
     SaveSettings,
     /// Vuelve un ajuste al valor de `config.toml`.
     ResetSetting(Setting),
+    /// Activa o desactiva el desenfoque del fondo.
+    SetBlur(bool),
+    ResetBlur,
     /// Descarta todos los cambios del menú de configuración.
     ResetAllSettings,
     /// Espera la próxima tecla de esa ventana como atajo de la acción.
@@ -461,7 +466,7 @@ impl Termita {
             workspace: Workspace::default(),
             windows: HashMap::new(),
             drag: None,
-            transparency: window_frame::rounded_corners_supported(),
+            transparency: window_frame::transparency_supported(),
             now: Instant::now(),
         };
         if app.plugins.is_enabled(Plugin::Themes) {
@@ -502,11 +507,12 @@ impl Termita {
         Theme::Dark
     }
 
-    /// Con esquinas redondeadas, lo que queda fuera de ellas es transparente; el
+    /// Donde se admite, la ventana es transparente (fuera de las esquinas
+    /// redondeadas y a través de la barra y los paneles translúcidos); el
     /// fondo de la ventana lo pinta `view`.
     pub fn style(&self, theme: &Theme) -> iced::theme::Style {
         let mut style = iced::theme::default(theme);
-        if self.rounded_corners() {
+        if self.transparency {
             style.background_color = iced::Color::TRANSPARENT;
         }
         style
@@ -872,6 +878,14 @@ impl Termita {
                 self.apply_settings();
                 self.save_settings();
             }
+            Message::SetBlur(on) => {
+                self.settings.set_blur(on, &self.config);
+                self.save_settings();
+            }
+            Message::ResetBlur => {
+                self.settings.reset_blur();
+                self.save_settings();
+            }
             Message::ResetAllSettings => {
                 self.settings.reset_all();
                 for state in self.windows.values_mut() {
@@ -1038,6 +1052,7 @@ impl Termita {
             window_frame::corner_radius(self.config.window.corner_radius)
         };
         let margin = self.window_margin();
+        let translucency = self.translucency();
         // Con margen, el contenido ya no toca las esquinas de la ventana.
         let inner_radius = if margin > 0.0 { 0.0 } else { corner_radius };
         // Bordes del terminal entre los paneles abiertos.
@@ -1096,6 +1111,7 @@ impl Termita {
                 menu_open: app_menu_open,
                 maximized,
                 corner_radius: inner_radius,
+                translucency,
                 join,
                 strip: StripState {
                     geometry: strip,
@@ -1196,6 +1212,7 @@ impl Termita {
                 &self.colors,
                 ui_text,
                 inner_radius,
+                translucency,
             );
             body = body.push(
                 reveal(
@@ -1257,6 +1274,7 @@ impl Termita {
                 &self.colors,
                 ui_text,
                 inner_radius,
+                translucency,
             )));
         }
         if let Some((state, RightPanel::Settings)) = right_panel {
@@ -1270,10 +1288,12 @@ impl Termita {
                     capturing: state.capturing,
                     trail: self.plugins.is_enabled(Plugin::CursorTrail),
                     power: self.plugins.is_enabled(Plugin::PowerType),
+                    transparency: self.transparency,
                 },
                 &self.colors,
                 ui_text,
                 inner_radius,
+                translucency,
             )));
         }
 
@@ -1283,7 +1303,7 @@ impl Termita {
 
         // Un fondo bajo toda la ventana: pinta el margen y evita que, con escalas
         // fraccionarias, se vea el escritorio por las juntas de las partes.
-        let frame = terminal_view::color(tab_bar::frame_color(&self.colors));
+        let frame = translucency.frame(tab_bar::frame_color(&self.colors));
         // El margen de arriba también mueve la ventana, como la barra.
         let top = container(window_frame::drag_area(window, Fill)).height(margin);
         let content = container(column![top, bar, body])
@@ -2369,12 +2389,21 @@ impl Termita {
         self.transparency && window_frame::corner_radius(self.config.window.corner_radius) > 0.0
     }
 
+    /// Opacidad de la barra, los paneles y el margen.
+    fn translucency(&self) -> Translucency {
+        if self.transparency {
+            Translucency::new(self.settings.value(Setting::Opacity, &self.config))
+        } else {
+            Translucency::OPAQUE
+        }
+    }
+
     fn window_settings(&self, size: Size) -> window::Settings {
         window::Settings {
             size,
             // Los botones y los bordes los pone Termita (`window_frame.rs`).
             decorations: false,
-            transparent: self.rounded_corners(),
+            transparent: self.transparency,
             exit_on_close_request: true,
             icon: window_icon(),
             platform_specific: window::settings::PlatformSpecific {

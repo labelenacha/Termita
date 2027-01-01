@@ -36,6 +36,8 @@ pub enum Setting {
     TabWidth,
     /// Alto de la barra de pestañas.
     TabHeight,
+    /// Opacidad de la barra de pestañas, los paneles y el margen.
+    Opacity,
     /// Lo que tarda en desaparecer la estela del cursor.
     TrailDuration,
     /// Celdas que tiene que saltar el cursor para dejar estela.
@@ -55,12 +57,13 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 13] = [
+    pub const ALL: [Setting; 14] = [
         Setting::FontSize,
         Setting::UiFontSize,
         Setting::Padding,
         Setting::TabWidth,
         Setting::TabHeight,
+        Setting::Opacity,
         Setting::TrailDuration,
         Setting::TrailThreshold,
         Setting::TrailOpacity,
@@ -94,6 +97,7 @@ impl Setting {
             Setting::Padding => "Padding del terminal",
             Setting::TabWidth => "Ancho de las pestañas",
             Setting::TabHeight => "Alto de la barra de pestañas",
+            Setting::Opacity => "Opacidad de la barra y los paneles",
             Setting::TrailDuration => "Tiempo en desaparecer",
             Setting::TrailThreshold => "Salto mínimo para dejar estela",
             Setting::TrailOpacity => "Opacidad",
@@ -117,7 +121,7 @@ impl Setting {
             Setting::TrailDuration | Setting::PowerLife => "ms",
             Setting::PowerCount => "partículas",
             Setting::TrailThreshold | Setting::TrailLength => "celdas",
-            Setting::TrailOpacity | Setting::PowerForce => "%",
+            Setting::Opacity | Setting::TrailOpacity | Setting::PowerForce => "%",
         }
     }
 
@@ -129,6 +133,7 @@ impl Setting {
             Setting::Padding => (0.0, 40.0, 1.0),
             Setting::TabWidth => (100.0, 400.0, 10.0),
             Setting::TabHeight => (24.0, 48.0, 1.0),
+            Setting::Opacity => (30.0, 100.0, 5.0),
             Setting::TrailDuration => (50.0, 1000.0, 10.0),
             Setting::TrailThreshold => (0.0, 20.0, 1.0),
             Setting::TrailOpacity => (5.0, 100.0, 5.0),
@@ -148,6 +153,7 @@ impl Setting {
             Setting::Padding => config.window.padding,
             Setting::TabWidth => config.tabs.width,
             Setting::TabHeight => config.tabs.height,
+            Setting::Opacity => config.window.opacity,
             Setting::TrailDuration => config.cursor_trail.duration,
             Setting::TrailThreshold => config.cursor_trail.threshold,
             Setting::TrailOpacity => config.cursor_trail.opacity,
@@ -176,6 +182,8 @@ pub struct Settings {
     padding: Option<f32>,
     tab_width: Option<f32>,
     tab_height: Option<f32>,
+    opacity: Option<f32>,
+    blur: Option<bool>,
     trail_duration: Option<f32>,
     trail_threshold: Option<f32>,
     trail_opacity: Option<f32>,
@@ -197,6 +205,7 @@ impl Settings {
             Setting::Padding => &mut self.padding,
             Setting::TabWidth => &mut self.tab_width,
             Setting::TabHeight => &mut self.tab_height,
+            Setting::Opacity => &mut self.opacity,
             Setting::TrailDuration => &mut self.trail_duration,
             Setting::TrailThreshold => &mut self.trail_threshold,
             Setting::TrailOpacity => &mut self.trail_opacity,
@@ -215,6 +224,7 @@ impl Settings {
             Setting::Padding => self.padding,
             Setting::TabWidth => self.tab_width,
             Setting::TabHeight => self.tab_height,
+            Setting::Opacity => self.opacity,
             Setting::TrailDuration => self.trail_duration,
             Setting::TrailThreshold => self.trail_threshold,
             Setting::TrailOpacity => self.trail_opacity,
@@ -245,6 +255,26 @@ impl Settings {
     /// Vuelve al valor de `config.toml`.
     pub fn reset(&mut self, setting: Setting) {
         *self.slot(setting) = None;
+    }
+
+    /// ¿Se desenfoca lo que se ve a través de la ventana?
+    pub fn blur(&self, config: &Config) -> bool {
+        self.blur.unwrap_or(config.window.blur)
+    }
+
+    /// Cambia el desenfoque. Si coincide con `config.toml`, deja de guardarse.
+    pub fn set_blur(&mut self, on: bool, config: &Config) {
+        self.blur = (on != config.window.blur).then_some(on);
+    }
+
+    /// Vuelve al desenfoque de `config.toml`.
+    pub fn reset_blur(&mut self) {
+        self.blur = None;
+    }
+
+    /// ¿Se cambió el desenfoque desde el menú?
+    pub fn is_blur_changed(&self) -> bool {
+        self.blur.is_some()
     }
 
     /// Atajos efectivos: fábrica ← `config.toml` ← menú.
@@ -398,6 +428,33 @@ mod tests {
         assert_eq!(settings.value(Setting::TabWidth, &config), 230.0);
         let broken = Settings::from_toml("padding = -5.0").unwrap();
         assert_eq!(broken.value(Setting::Padding, &config), 0.0);
+    }
+
+    #[test]
+    fn la_opacidad_se_ajusta_a_los_limites() {
+        for (texto, esperado) in [("0", 30.0), ("nan", 30.0), ("250", 100.0), ("72", 70.0)] {
+            let config = Config::from_toml(&format!("[window]\nopacity = {texto}")).unwrap();
+            assert_eq!(
+                Settings::default().value(Setting::Opacity, &config),
+                esperado
+            );
+        }
+    }
+
+    #[test]
+    fn el_desenfoque_se_cambia_guarda_y_restablece() {
+        let config = Config::default();
+        let mut settings = Settings::default();
+        assert!(settings.blur(&config) && !settings.is_blur_changed());
+        settings.set_blur(false, &config);
+        let back = Settings::from_toml(&settings.to_toml().unwrap()).unwrap();
+        assert!(!back.blur(&config) && back.is_blur_changed());
+        // Igual que en config.toml: no hace falta guardarlo.
+        settings.set_blur(true, &config);
+        assert!(!settings.is_blur_changed());
+        settings.set_blur(false, &config);
+        settings.reset_blur();
+        assert!(settings.blur(&config));
     }
 
     #[test]

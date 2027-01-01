@@ -28,6 +28,7 @@ mod tab_bar;
 mod tab_strip;
 mod terminal_view;
 mod themes;
+mod translucency;
 mod window_frame;
 mod workspace;
 

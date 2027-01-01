@@ -238,6 +238,8 @@ height = 600.0
 padding = 14.0               # margen interior del terminal
 margin = 8.0                 # separación entre el borde de la ventana y todo el contenido (0–40)
 corner_radius = 10.0         # esquinas redondeadas (0–24; 0 = rectas); solo en Wayland y con "software"
+opacity = 100.0              # % de opacidad de la barra, los paneles y el margen (30–100); mismos requisitos
+blur = true                  # desenfocar el fondo que se ve a través de ellos, si el compositor lo admite
 
 [sidebar]
 width = 260.0

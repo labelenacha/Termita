@@ -27,6 +27,7 @@ use crate::sidebar::{BASE_TEXT_SIZE, Palette, row_style};
 use crate::store_panel::{self, StoreContent};
 use crate::terminal_view::color;
 use crate::themes::{self, ThemeEntry, ThemeId};
+use crate::translucency::Translucency;
 
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
@@ -94,8 +95,9 @@ pub fn view<'a>(
     text_size: f32,
     // Radio de la esquina de la ventana que toca el panel.
     corner_radius: f32,
+    translucency: Translucency,
 ) -> Element<'a, Message> {
-    let palette = Palette::from_scheme(scheme, text_size);
+    let palette = Palette::from_scheme(scheme, text_size).with_translucency(translucency);
     let PanelContent {
         tab,
         themes_enabled,
@@ -294,7 +296,10 @@ fn panel<'a>(
         .width(Length::Fixed(width(palette.text_size)))
         .height(Fill)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(color(palette.background))),
+            background: palette
+                .translucency
+                .same(palette.background)
+                .map(Background::Color),
             border: Border {
                 radius: iced::border::bottom_right(corner_radius),
                 ..Border::default()
@@ -768,8 +773,10 @@ fn card<'a>(plugin: Plugin, enabled: bool, palette: Palette) -> Element<'a, Mess
 /// Recuadro de las fichas del panel.
 pub fn card_style(palette: Palette) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color(
+        background: Some(Background::Color(palette.translucency.tint(
             palette.background.mix(palette.text, 0.05),
+            palette.text,
+            0.05,
         ))),
         border: Border {
             color: color(palette.text.mix(palette.background, 0.88)),
@@ -780,7 +787,7 @@ pub fn card_style(palette: Palette) -> container::Style {
     }
 }
 
-fn toggler_style(status: toggler::Status, palette: Palette) -> toggler::Style {
+pub fn toggler_style(status: toggler::Status, palette: Palette) -> toggler::Style {
     let (is_on, hovered) = match status {
         toggler::Status::Active { is_toggled } | toggler::Status::Disabled { is_toggled } => {
             (is_toggled, false)
