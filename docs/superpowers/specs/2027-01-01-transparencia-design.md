@@ -10,7 +10,7 @@ Que Termita tenga el aspecto medio acrílico de Dolphin (Kvantum, WhiteSurDark) 
 - **Opacos:** el terminal, la pestaña activa (se funde con él), una pestaña mientras se arrastra, los menús, los diálogos y todo el texto e iconos.
 - Desenfoque de lo que hay detrás, pedido al compositor y ceñido a la forma de la ventana, esquinas redondeadas incluidas.
 - En Configuración → Apariencia: «Opacidad de la barra y los paneles» (30–100 %, paso 5) y el interruptor «Desenfocar el fondo». Se aplican al momento en todas las ventanas.
-- Base en `[window]` de `config.toml`: `opacity = 100` y `blur = true`. De fábrica, Termita se ve igual que ahora; 70 equivale a lo que usa Dolphin.
+- Base en `[window]` de `config.toml`: `opacity = 70` y `blur = true`. 70 equivale a lo que usa Dolphin (el usuario lo eligió de fábrica al probarlo; el diseño inicial proponía 100).
 - Con la ventana maximizada se mantiene el efecto, con esquinas rectas.
 
 ## No objetivos

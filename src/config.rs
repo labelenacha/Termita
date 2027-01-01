@@ -112,7 +112,7 @@ impl Default for WindowConfig {
             padding: 14.0,
             margin: 8.0,
             corner_radius: 10.0,
-            opacity: 100.0,
+            opacity: 70.0,
             blur: true,
         }
     }
@@ -415,10 +415,10 @@ mod tests {
 
     #[test]
     fn parsea_la_transparencia() {
-        let config = Config::from_toml("[window]\nopacity = 70\nblur = false").unwrap();
-        assert_eq!((config.window.opacity, config.window.blur), (70.0, false));
+        let config = Config::from_toml("[window]\nopacity = 85\nblur = false").unwrap();
+        assert_eq!((config.window.opacity, config.window.blur), (85.0, false));
         let fabrica = WindowConfig::default();
-        assert_eq!((fabrica.opacity, fabrica.blur), (100.0, true));
+        assert_eq!((fabrica.opacity, fabrica.blur), (70.0, true));
     }
 
     #[test]

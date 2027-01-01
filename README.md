@@ -239,7 +239,7 @@ height = 600.0
 padding = 14.0               # margen interior del terminal
 margin = 8.0                 # separación entre el borde de la ventana y todo el contenido (0–40)
 corner_radius = 10.0         # esquinas redondeadas (0–24; 0 = rectas); solo en Wayland y con "software"
-opacity = 100.0              # % de opacidad de la barra, los paneles y el margen (30–100); mismos requisitos
+opacity = 70.0               # % de opacidad de la barra, los paneles y el margen (30–100); mismos requisitos
 blur = true                  # desenfocar el fondo que se ve a través de ellos, si el compositor lo admite
 
 [sidebar]
@@ -330,7 +330,7 @@ normal = ["#282a2e", "#a54242", "#8c9440", "#de935f", "#5f819d", "#85678f", "#5e
 
 ### Transparencia
 
-Panel de configuración → **Apariencia** → **Opacidad de la barra y los paneles**. De fábrica está al 100 % (opaco); con un 70 % se aprecia bien el efecto. **Desenfocar el fondo** decide si lo que se ve a través de ellos aparece desenfocado. El terminal siempre es opaco.
+Panel de configuración → **Apariencia** → **Opacidad de la barra y los paneles**. De fábrica está al 70 %; con un 100 % todo es opaco. **Desenfocar el fondo** decide si lo que se ve a través de ellos aparece desenfocado. El terminal siempre es opaco.
 
 Requiere Wayland y el dibujo por software (el predeterminado); si no, estos ajustes no aparecen. El desenfoque lo aplica el escritorio y necesita que admita el protocolo `ext-background-effect-v1`, como las versiones recientes de KDE Plasma. Sin él, el fondo se ve nítido.
 
