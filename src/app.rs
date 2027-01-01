@@ -42,7 +42,7 @@ use crate::session::{
 };
 use crate::settings::{Setting, Settings};
 use crate::settings_panel::{self, SettingsContent, SettingsTab};
-use crate::sidebar::{self, FileAction, MenuTarget, SidebarContent, SidebarTab};
+use crate::sidebar::{self, MenuTarget, SidebarContent, SidebarTab, TreeAction};
 use crate::store::{Stage, Store, StoreEvent, StoreMessage};
 use crate::store_panel::{self, StoreContent};
 use crate::tab_bar::{self, BarState, MenuItem, TabLabel, TabSize, TerminalJoin};
@@ -364,8 +364,8 @@ pub enum Message {
     TreeUp(window::Id),
     /// Clic derecho en una entrada del árbol: abre su menú contextual.
     TreeContextMenu(window::Id, MenuTarget),
-    /// Acción elegida en el menú contextual de un archivo.
-    TreeFileAction(window::Id, PathBuf, FileAction),
+    /// Acción elegida en el menú contextual de un archivo o una carpeta.
+    TreeMenuAction(window::Id, PathBuf, TreeAction),
     /// El puntero se movió sobre el panel lateral (posición relativa a él).
     SidebarCursor(window::Id, Point),
     CloseMenu(window::Id),
@@ -772,8 +772,8 @@ impl Termita {
                 open_link(&path.to_string_lossy());
             }
             Message::TreeFileDoubleClicked(window, path) => self.insert_tree_path(window, &path),
-            Message::TreeFileAction(window, path, action) => {
-                return self.run_file_action(window, &path, action);
+            Message::TreeMenuAction(window, path, action) => {
+                return self.run_tree_action(window, &path, action);
             }
             Message::TreeClicked(window, path) => {
                 if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
@@ -2140,37 +2140,37 @@ impl Termita {
         }
     }
 
-    /// Ejecuta una acción del menú contextual de un archivo y lo cierra.
-    fn run_file_action(
+    /// Ejecuta una acción del menú contextual del árbol y lo cierra.
+    fn run_tree_action(
         &mut self,
         window: window::Id,
         path: &Path,
-        action: FileAction,
+        action: TreeAction,
     ) -> Task<Message> {
         let Some(state) = self.windows.get_mut(&window) else {
             return Task::none();
         };
         state.menu = None;
         let copied = match action {
-            FileAction::Open => {
+            TreeAction::Open => {
                 open_link(&path.to_string_lossy());
                 return Task::none();
             }
-            FileAction::OpenFolder => {
+            TreeAction::OpenFolder => {
                 if let Some(folder) = path.parent() {
                     open_link(&folder.to_string_lossy());
                 }
                 return Task::none();
             }
-            FileAction::InsertPath => {
+            TreeAction::InsertPath => {
                 self.insert_tree_path(window, path);
                 return Task::none();
             }
-            FileAction::CopyName => path.file_name().map(PathBuf::from),
-            FileAction::CopyRelativePath => {
+            TreeAction::CopyName => path.file_name().map(PathBuf::from),
+            TreeAction::CopyRelativePath => {
                 state.tree.as_ref().map(|tree| tree.relative_path(path))
             }
-            FileAction::CopyAbsolutePath => Some(path.to_path_buf()),
+            TreeAction::CopyAbsolutePath => Some(path.to_path_buf()),
         };
         copied.map_or_else(Task::none, |text| {
             iced::clipboard::write(text.to_string_lossy().into_owned())

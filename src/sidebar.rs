@@ -6,8 +6,8 @@
 //!
 //! En la vista de carpetas, clic en una carpeta: la selecciona y la expande
 //! o colapsa. Clic en un archivo: lo selecciona. Clic derecho: menú
-//! contextual (en una carpeta, entrar en ella con `cd`; en un archivo, las
-//! acciones de [`FileAction`]). `↑` sube la raíz un nivel.
+//! contextual (las acciones de [`TreeAction`] y, en una carpeta, entrar en ella
+//! con `cd`). `↑` sube la raíz un nivel.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::{Shaping, Wrapping};
@@ -46,9 +46,9 @@ pub const MENU_WIDTH: f32 = 230.0;
 const MENU_ENTRY_HEIGHT: f32 = 27.0;
 const MENU_FRAME_HEIGHT: f32 = 9.0;
 
-/// Acciones del menú contextual de un archivo del árbol.
+/// Acciones del menú contextual de una entrada del árbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileAction {
+pub enum TreeAction {
     Open,
     OpenFolder,
     InsertPath,
@@ -57,24 +57,32 @@ pub enum FileAction {
     CopyAbsolutePath,
 }
 
-impl FileAction {
-    const ALL: [FileAction; 6] = [
-        FileAction::Open,
-        FileAction::OpenFolder,
-        FileAction::InsertPath,
-        FileAction::CopyName,
-        FileAction::CopyRelativePath,
-        FileAction::CopyAbsolutePath,
+impl TreeAction {
+    /// Las de un archivo.
+    const FILE: &[TreeAction] = &[
+        TreeAction::Open,
+        TreeAction::OpenFolder,
+        TreeAction::InsertPath,
+        TreeAction::CopyName,
+        TreeAction::CopyRelativePath,
+        TreeAction::CopyAbsolutePath,
+    ];
+
+    /// Las de una carpeta, que además se puede abrir con la shell.
+    const FOLDER: &[TreeAction] = &[
+        TreeAction::CopyName,
+        TreeAction::CopyRelativePath,
+        TreeAction::CopyAbsolutePath,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            FileAction::Open => "Abrir",
-            FileAction::OpenFolder => "Abrir su carpeta",
-            FileAction::InsertPath => "Escribir ruta en la terminal",
-            FileAction::CopyName => "Copiar nombre",
-            FileAction::CopyRelativePath => "Copiar ruta relativa",
-            FileAction::CopyAbsolutePath => "Copiar ruta absoluta",
+            TreeAction::Open => "Abrir",
+            TreeAction::OpenFolder => "Abrir su carpeta",
+            TreeAction::InsertPath => "Escribir ruta en la terminal",
+            TreeAction::CopyName => "Copiar nombre",
+            TreeAction::CopyRelativePath => "Copiar ruta relativa",
+            TreeAction::CopyAbsolutePath => "Copiar ruta absoluta",
         }
     }
 }
@@ -96,8 +104,9 @@ impl MenuTarget {
     /// Alto aproximado de su menú, sin escalar.
     pub fn menu_height(&self) -> f32 {
         let entries = match self {
-            MenuTarget::Folder(_) => 1,
-            MenuTarget::File(_) => FileAction::ALL.len(),
+            // La primera es «Entrar en la carpeta».
+            MenuTarget::Folder(_) => 1 + TreeAction::FOLDER.len(),
+            MenuTarget::File(_) => TreeAction::FILE.len(),
         };
         entries as f32 * MENU_ENTRY_HEIGHT + MENU_FRAME_HEIGHT
     }
@@ -606,17 +615,23 @@ pub fn context_menu<'a>(
         .style(move |_theme, status| row_style(status, false, palette))
         .into()
     };
-    let entries = match target {
-        MenuTarget::Folder(path) => column![entry(
-            "Entrar en la carpeta",
-            Message::EnterDirectory(window, path.clone()),
-        )],
-        MenuTarget::File(path) => column(FileAction::ALL.map(|action| {
+    let actions = |path: &PathBuf, actions: &[TreeAction]| {
+        column(actions.iter().map(|&action| {
             entry(
                 action.label(),
-                Message::TreeFileAction(window, path.clone(), action),
+                Message::TreeMenuAction(window, path.clone(), action),
             )
-        })),
+        }))
+    };
+    let entries = match target {
+        MenuTarget::Folder(path) => column![
+            entry(
+                "Entrar en la carpeta",
+                Message::EnterDirectory(window, path.clone()),
+            ),
+            actions(path, TreeAction::FOLDER),
+        ],
+        MenuTarget::File(path) => actions(path, TreeAction::FILE),
     };
 
     container(entries)
