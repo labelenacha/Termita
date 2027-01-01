@@ -16,7 +16,7 @@ use iced::widget::text::Shaping;
 use iced::widget::{
     Column, Space, button, column, container, row, scrollable, text, text_input, toggler,
 };
-use iced::{Alignment, Background, Border, Element, Fill, Length, window};
+use iced::{Alignment, Background, Border, Element, Fill, window};
 
 use crate::app::Message;
 use crate::block_styles::{BlockShape, BlockStyle, BlockStyleEntry, BlockStyleId};
@@ -32,7 +32,7 @@ use crate::translucency::Translucency;
 /// Ancho del panel en píxeles lógicos.
 pub const WIDTH: f32 = 300.0;
 
-/// Ancho del panel con un tamaño de texto dado.
+/// Ancho de fábrica del panel con un tamaño de texto dado.
 pub fn width(text_size: f32) -> f32 {
     WIDTH * text_size / BASE_TEXT_SIZE
 }
@@ -293,7 +293,7 @@ fn panel<'a>(
     corner_radius: f32,
 ) -> Element<'a, Message> {
     container(content)
-        .width(Length::Fixed(width(palette.text_size)))
+        .width(Fill)
         .height(Fill)
         .style(move |_theme| container::Style {
             background: palette

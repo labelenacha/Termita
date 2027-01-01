@@ -29,6 +29,7 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Carpetas expandibles/colapsables.
 - El árbol sigue al directorio de trabajo de la pestaña activa: su raíz es ese directorio.
 - Menú contextual de los archivos: abrir, abrir su carpeta, escribir la ruta en la terminal y copiar nombre, ruta relativa o ruta absoluta.
+- Ancho de los paneles izquierdo y derecho ajustable arrastrando su borde, recordado entre arranques.
 - Menú contextual de las carpetas: entrar en ella con la shell y copiar nombre, ruta relativa o ruta absoluta.
 
 ## Hito 5 — Plugins (COMPLETADO)

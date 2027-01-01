@@ -169,6 +169,8 @@ Todos se pueden reasignar, salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág`.
 | Barra de pestañas | Arrastrar el hueco libre | Mover la ventana |
 | Barra de pestañas | Doble clic en el hueco libre | Maximizar o restaurar la ventana |
 | Bordes de la ventana | Arrastrar | Cambiar su tamaño |
+| Borde entre un panel y el terminal | Arrastrar | Cambiar el ancho del panel |
+| Borde entre un panel y el terminal | Doble clic | Volver a su ancho original |
 | Barra de pestañas | Rueda, o arrastrar el deslizador de arriba | Desplazar las pestañas si no caben todas |
 | Pestaña | Arrastrar por la barra | Cambiarla de sitio |
 | Pestaña | Arrastrar fuera de la ventana o clic derecho | Sacarla a otra ventana |
@@ -186,6 +188,8 @@ El texto seleccionado también va a la selección primaria de Linux. En programa
 
 - **Panel izquierdo:** pestañas **Carpetas** e **Historial**. En Carpetas, `↑` sube un nivel y `⟳` vuelve a leer el disco. En Historial, el icono del disquete exporta los comandos a un script de `fish` en tu carpeta de documentos.
 - **Panel derecho:** se abre con la flecha de la barra de pestañas, junto a los botones de la ventana, y contiene **Configuración** o **Plugins**.
+
+El ancho de cada panel se cambia arrastrando su borde y se recuerda entre sesiones. El terminal se ajusta al soltar.
 
 ### Plugins
 
@@ -243,7 +247,7 @@ opacity = 70.0               # % de opacidad de la barra, los paneles y el marge
 blur = true                  # desenfocar el fondo que se ve a través de ellos, si el compositor lo admite
 
 [sidebar]
-width = 260.0
+width = 260.0                # ancho inicial del panel izquierdo
 show_hidden = false          # mostrar archivos y carpetas ocultos
 respect_gitignore = true     # ocultar lo que excluye .gitignore
 

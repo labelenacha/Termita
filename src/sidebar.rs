@@ -750,7 +750,9 @@ struct UpIcon {
     color: Rgb,
 }
 
-const UP_ICON_SIZE: Size = Size::new(9.0, 9.0);
+const UP_ICON_SIZE: Size = Size::new(11.0, 11.0);
+/// Aire entre la flecha y el borde de su `canvas`.
+const UP_ICON_INSET: f32 = 1.0;
 
 impl<M> Program<M> for UpIcon {
     type State = ();
@@ -764,7 +766,13 @@ impl<M> Program<M> for UpIcon {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
+        // Por software, iced no cuenta el grosor de las líneas en la zona que
+        // repinta, y la redondea a píxeles: sin este fondo y el aire alrededor,
+        // la flecha deja restos al moverse con el borde del panel.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), iced::Color::TRANSPARENT);
+        frame.translate(iced::Vector::new(UP_ICON_INSET, UP_ICON_INSET));
+        let w = bounds.width - UP_ICON_INSET * 2.0;
+        let h = bounds.height - UP_ICON_INSET * 2.0;
         let line = 1.4;
         let top = Point::new(w / 2.0, line / 2.0);
         let arrow = Path::new(|path| {
