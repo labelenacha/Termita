@@ -14,6 +14,7 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 ## Hito 2 — Pestañas (COMPLETADO)
 - Varias pestañas por ventana, cada una con su propia sesión de shell/PTY independiente.
 - Crear, cambiar y cerrar pestañas.
+- Reordenar las pestañas arrastrándolas por la barra y, si no caben todas, desplazarlas con la rueda o un deslizador.
 - Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
 - Animaciones: las pestañas se despliegan al abrirse y dejan un hueco que se cierra al cerrarlas o sacarlas; los paneles laterales se deslizan. Duración en `[ui] animation_duration`.
 

@@ -168,6 +168,8 @@ Todos se pueden reasignar, salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág`.
 | Barra de pestañas | Arrastrar el hueco libre | Mover la ventana |
 | Barra de pestañas | Doble clic en el hueco libre | Maximizar o restaurar la ventana |
 | Bordes de la ventana | Arrastrar | Cambiar su tamaño |
+| Barra de pestañas | Rueda, o arrastrar el deslizador de arriba | Desplazar las pestañas si no caben todas |
+| Pestaña | Arrastrar por la barra | Cambiarla de sitio |
 | Pestaña | Arrastrar fuera de la ventana o clic derecho | Sacarla a otra ventana |
 | Pestaña | Clic central o `×` | Cerrarla |
 | Carpetas | Clic en una carpeta | Expandirla o contraerla |

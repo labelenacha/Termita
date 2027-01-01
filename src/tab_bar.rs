@@ -2,8 +2,10 @@
 //!
 //! - Icono de la izquierda: abre o cierra el panel lateral (solo si el plugin
 //!   de carpetas está activo).
-//! - Clic en una pestaña: la activa. Mantener pulsado y soltar fuera de la
-//!   ventana: la saca a una ventana nueva.
+//! - Clic en una pestaña: la activa. Arrastrarla por la barra la cambia de
+//!   sitio; soltarla fuera de la ventana la saca a una ventana nueva.
+//! - Si no caben todas, la rueda y un deslizador las desplazan
+//!   (`tab_strip.rs`); el `+` queda siempre a la vista.
 //! - Clic derecho: saca la pestaña a una ventana nueva.
 //! - Clic central o `×`: cierra la pestaña.
 //! - `+`: abre una pestaña nueva.
@@ -30,6 +32,7 @@ use crate::motion;
 use crate::reveal::{Anchor, Inner, reveal};
 use crate::session::SessionId;
 use crate::sidebar::{self, BASE_TEXT_SIZE};
+use crate::tab_strip::{self, StripState, TAB_SPACING, TabStrip};
 use crate::terminal_view::color;
 use crate::window_frame;
 
@@ -54,14 +57,42 @@ const MENU_WIDTH: f32 = 200.0;
 /// Margen de la barra: a la izquierda y entre la flecha del menú y los botones
 /// de la ventana.
 const BAR_PADDING: f32 = 4.0;
-/// Separación entre las pestañas.
-const TAB_SPACING: f32 = 1.0;
 /// Hueco entre el botón del panel lateral y las pestañas.
 const TOGGLE_GAP: f32 = 4.0;
 /// Margen a cada lado de la flecha del menú.
 const MENU_PADDING: f32 = 9.0;
 /// Hueco para mover la ventana que queda aunque las pestañas llenen la barra.
 const MIN_DRAG_WIDTH: f32 = 32.0;
+/// Ancho del botón `+` con el texto a [`BASE_TEXT_SIZE`].
+const NEW_TAB_WIDTH: f32 = 30.0;
+/// Alto de la barra que queda libre encima de las pestañas.
+const TAB_TOP: f32 = 4.0;
+
+fn new_tab_width(text_size: f32) -> f32 {
+    NEW_TAB_WIDTH * text_size / BASE_TEXT_SIZE
+}
+
+/// Sitio de la barra que ocupan unas pestañas de estos anchos. `width` es el
+/// ancho del contenido de la ventana.
+pub fn tab_strip(widths: Vec<f32>, has_sidebar: bool, size: TabSize, width: f32) -> TabStrip {
+    let start = if has_sidebar {
+        BAR_PADDING + sidebar::TOGGLE_WIDTH + TOGGLE_GAP + TAB_SPACING
+    } else {
+        BAR_PADDING
+    };
+    let end = width
+        - window_frame::CONTROLS_WIDTH
+        - BAR_PADDING
+        - (DOWN_ICON_SIZE.width + MENU_PADDING * 2.0)
+        - MIN_DRAG_WIDTH
+        - (new_tab_width(size.text_size) + TAB_SPACING * 2.0);
+    TabStrip {
+        start,
+        available: end - start,
+        tab_width: size.width,
+        widths,
+    }
+}
 
 /// Entradas del menú de Termita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,24 +155,9 @@ pub struct TerminalJoin {
 }
 
 impl TerminalJoin {
-    /// `terminal` son los bordes izquierdo y derecho del terminal y `width`, el
-    /// ancho del contenido de la ventana. `tab` es la pestaña activa: dónde
-    /// empieza, desde la primera, y su ancho ([`tab_span`]).
-    pub fn new(tab: (f32, f32), has_sidebar: bool, terminal: (f32, f32), width: f32) -> Self {
-        let first = if has_sidebar {
-            BAR_PADDING + sidebar::TOGGLE_WIDTH + TOGGLE_GAP + TAB_SPACING
-        } else {
-            BAR_PADDING
-        };
-        // Las pestañas que no caben se recortan donde acaba su hueco.
-        let end = width
-            - window_frame::CONTROLS_WIDTH
-            - BAR_PADDING
-            - (DOWN_ICON_SIZE.width + MENU_PADDING * 2.0)
-            - MIN_DRAG_WIDTH;
-        let left = first + tab.0;
-        let tab = (left.min(end), (left + tab.1).min(end));
-
+    /// `tab` son los bordes de la parte visible de la pestaña activa (`None` si el
+    /// desplazamiento la deja fuera de la barra) y `terminal`, los del terminal.
+    pub fn new(tab: Option<(f32, f32)>, terminal: (f32, f32)) -> Self {
         // En cada lado, el hueco entre la pestaña y el borde del terminal se
         // reparte: primero la curva y, con lo que quede, la esquina.
         let split = |gap: f32| {
@@ -151,7 +167,9 @@ impl TerminalJoin {
         // Si la pestaña no está sobre el terminal (cae sobre un panel), no hay
         // unión y las esquinas van enteras.
         const APART: (f32, f32) = (0.0, JOIN_RADIUS);
-        let apart = tab.1 <= terminal.0 || tab.0 >= terminal.1;
+        let hidden = tab.is_none();
+        let tab = tab.unwrap_or_default();
+        let apart = hidden || tab.1 <= terminal.0 || tab.0 >= terminal.1;
         let side = |gap: f32| if apart { APART } else { split(gap) };
         // Hueco positivo: el terminal sobresale de la pestaña. Negativo: la
         // pestaña asoma sobre el panel, y se reparte igual al otro lado.
@@ -273,21 +291,10 @@ pub struct TabLabel {
 }
 
 impl TabLabel {
-    fn width(&self, size: TabSize) -> f32 {
+    /// Ancho con el que se dibuja.
+    pub fn width(&self, size: TabSize) -> f32 {
         motion::visible(size.width, self.progress)
     }
-}
-
-/// Dónde empieza la pestaña `active`, desde la primera, y su ancho.
-pub fn tab_span(tabs: &[TabLabel], active: SessionId, size: TabSize) -> (f32, f32) {
-    let mut left = 0.0;
-    for tab in tabs {
-        if tab.id == Some(active) {
-            return (left, tab.width(size));
-        }
-        left += tab.width(size) + TAB_SPACING;
-    }
-    (left, 0.0)
 }
 
 /// Colores de la barra, derivados de la paleta del terminal.
@@ -318,7 +325,7 @@ impl Palette {
 }
 
 /// Estado de la ventana que se refleja en la barra.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BarState {
     /// Estado del panel lateral, o `None` si no hay ningún plugin de panel
     /// activo (carpetas, historial; entonces no se muestra su botón).
@@ -328,12 +335,14 @@ pub struct BarState {
     /// Radio de las esquinas de la ventana (0 = rectas).
     pub corner_radius: f32,
     pub join: TerminalJoin,
+    pub strip: StripState,
 }
 
 pub fn view<'a>(
     window: window::Id,
     tabs: Vec<TabLabel>,
-    active: Option<SessionId>,
+    // Posición de la activa en `tabs`.
+    active: Option<usize>,
     state: BarState,
     size: TabSize,
     scheme: &ColorScheme,
@@ -344,6 +353,7 @@ pub fn view<'a>(
         maximized,
         corner_radius,
         join,
+        strip,
     } = state;
     let palette = Palette::from_scheme(scheme, size.text_size);
 
@@ -359,23 +369,40 @@ pub fn view<'a>(
                 .align_y(Alignment::Center),
         );
     }
-    for tab in tabs {
-        let is_active = tab.id.is_some() && tab.id == active;
-        bar = bar.push(tab_view(
-            window,
-            tab,
-            is_active.then_some(join.tab_corners),
-            size,
-            palette,
-        ));
-    }
+    let ids: Vec<Option<SessionId>> = tabs.iter().map(|tab| tab.id).collect();
+    let tabs = tabs
+        .into_iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            tab_view(
+                tab,
+                (Some(index) == active).then_some(join.tab_corners),
+                size,
+                palette,
+            )
+        })
+        .collect();
+    bar = bar.push(tab_strip::strip(
+        strip,
+        size.height - TAB_TOP,
+        color(palette.text),
+        tabs,
+        move |offset| Message::TabsScrolled(window, offset),
+        move |index, position| {
+            let id = ids.get(index).copied().flatten()?;
+            Some(Message::TabPressed(window, id, position))
+        },
+    ));
 
     let new_tab = button(
         text("+")
             .size(palette.text_size + 3.0)
-            .color(color(palette.dim_text)),
+            .color(color(palette.dim_text))
+            .width(Fill)
+            .align_x(Alignment::Center),
     )
-    .padding([2, 10])
+    .padding([2, 0])
+    .width(new_tab_width(size.text_size))
     .on_press(Message::NewTab(window))
     .style(move |_theme, status| flat_button(status, palette));
     bar = bar
@@ -444,7 +471,6 @@ pub fn view<'a>(
 }
 
 fn tab_view<'a>(
-    window: window::Id,
     tab: TabLabel,
     // Radio de sus esquinas inferiores si es la activa; `None` si no lo es.
     active: Option<(f32, f32)>,
@@ -492,7 +518,7 @@ fn tab_view<'a>(
     .interactive(tab.id.is_some());
     let body = container(label)
         .width(Length::Fixed(tab.width(size)))
-        .height(Length::Fixed(size.height - 4.0))
+        .height(Length::Fixed(size.height - TAB_TOP))
         .style(move |_theme| container::Style {
             background: Some(Background::Color(color(if is_active {
                 palette.active
@@ -511,8 +537,8 @@ fn tab_view<'a>(
     let Some(id) = tab.id else {
         return body.into();
     };
+    // El botón izquierdo lo atiende la tira, que sabe dónde se pulsó.
     mouse_area(body)
-        .on_press(Message::TabPressed(window, id))
         .on_middle_press(Message::CloseTab(id))
         .on_right_press(Message::Detach(id))
         .interaction(mouse::Interaction::Pointer)
@@ -646,27 +672,15 @@ mod tests {
     };
     const R: f32 = JOIN_RADIUS;
 
-    /// Una pestaña desplegada con `index` a su izquierda.
-    fn tab(index: usize) -> (f32, f32) {
-        (index as f32 * (SIZE.width + TAB_SPACING), SIZE.width)
-    }
-
-    #[test]
-    fn la_union_sigue_a_la_pestana_mientras_se_mueve() {
-        let id = SessionId::next();
-        let label = |id, progress| TabLabel {
-            id,
-            title: String::new(),
-            progress,
-        };
-        // Un hueco a medio cerrar a la izquierda y la activa a medio abrir.
-        let tabs = [label(None, 0.5), label(Some(id), 0.1)];
-        assert_eq!(tab_span(&tabs, id, SIZE), (115.0 + TAB_SPACING, 23.0));
+    /// Unión de la primera pestaña en una ventana de 944 px.
+    fn join_first(has_sidebar: bool, terminal: (f32, f32)) -> TerminalJoin {
+        let strip = tab_strip(vec![SIZE.width], has_sidebar, SIZE, 944.0);
+        TerminalJoin::new(strip.visible(0.0, SIZE.width, 0.0), terminal)
     }
 
     #[test]
     fn la_pestana_se_une_al_terminal_por_los_dos_lados() {
-        let join = TerminalJoin::new(tab(0), true, (0.0, 944.0), 944.0);
+        let join = join_first(true, (0.0, 944.0));
         assert_eq!(join.tab, (43.0, 273.0));
         assert_eq!(join.flare, (R, R));
         assert_eq!(join.corners, (R, R));
@@ -674,7 +688,7 @@ mod tests {
 
     #[test]
     fn pegada_al_borde_la_esquina_cede_el_sitio_a_la_union() {
-        let join = TerminalJoin::new(tab(0), false, (0.0, 944.0), 944.0);
+        let join = join_first(false, (0.0, 944.0));
         assert_eq!(join.flare, (BAR_PADDING, R));
         assert_eq!(join.corners, (0.0, R));
     }
@@ -683,23 +697,30 @@ mod tests {
     fn con_el_panel_abierto_depende_de_donde_caiga_la_pestana() {
         // A caballo entre el panel y el terminal: la curva va bajo la pestaña,
         // que redondea la esquina que asoma.
-        let join = TerminalJoin::new(tab(0), true, (260.0, 944.0), 944.0);
+        let join = join_first(true, (260.0, 944.0));
         assert_eq!((join.flare.0, join.corners.0), (0.0, 0.0));
         assert_eq!((join.fillet, join.tab_corners), ((R, 0.0), (R, 0.0)));
         // Si asoma poco, la curva se ajusta a lo que hay.
-        let join = TerminalJoin::new(tab(0), true, (47.0, 944.0), 944.0);
+        let join = join_first(true, (47.0, 944.0));
         assert_eq!((join.fillet.0, join.tab_corners.0), (4.0, 0.0));
         // Entera sobre el panel: el terminal conserva sus dos esquinas.
-        let join = TerminalJoin::new(tab(0), true, (300.0, 944.0), 944.0);
+        let join = join_first(true, (300.0, 944.0));
         assert_eq!((join.flare, join.corners), ((0.0, 0.0), (R, R)));
         assert_eq!((join.fillet, join.tab_corners), ((0.0, 0.0), (R, R)));
     }
 
     #[test]
     fn una_pestana_que_no_cabe_se_recorta() {
-        let join = TerminalJoin::new(tab(9), true, (0.0, 944.0), 944.0);
-        assert!(join.tab.1 < 944.0 - window_frame::CONTROLS_WIDTH);
+        let strip = tab_strip(vec![SIZE.width; 9], true, SIZE, 944.0);
+        // La cuarta asoma por la derecha hasta donde empieza el `+`.
+        let tab = strip.visible(strip.left(3), SIZE.width, 0.0);
+        let join = TerminalJoin::new(tab, (0.0, 944.0));
+        assert_eq!(join.tab.1, strip.start + strip.available);
         assert_eq!(join.corners.1, R);
+        // La última no se ve: el terminal conserva sus esquinas.
+        let tab = strip.visible(strip.left(8), SIZE.width, 0.0);
+        let join = TerminalJoin::new(tab, (0.0, 944.0));
+        assert_eq!((join.flare, join.corners), ((0.0, 0.0), (R, R)));
     }
 
     #[test]

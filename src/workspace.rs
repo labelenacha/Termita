@@ -112,6 +112,22 @@ impl<W: Copy + Ord, T: Copy + PartialEq> Workspace<W, T> {
         }
     }
 
+    /// Mueve una pestaña al puesto `index` dentro de su ventana (el último, si se
+    /// pasa). La pestaña activa sigue siendo la misma.
+    pub fn move_tab(&mut self, tab: T, index: usize) {
+        for w in self.windows.values_mut() {
+            if let Some(from) = w.tabs.iter().position(|t| *t == tab) {
+                let active = w.active();
+                let to = index.min(w.tabs.len() - 1);
+                w.tabs.remove(from);
+                w.tabs.insert(to, tab);
+                if let Some(index) = w.tabs.iter().position(|t| Some(*t) == active) {
+                    w.active = index;
+                }
+            }
+        }
+    }
+
     /// Avanza (`delta` > 0) o retrocede la pestaña activa, de forma circular.
     pub fn cycle(&mut self, window: W, delta: isize) {
         if let Some(w) = self.windows.get_mut(&window)
@@ -208,6 +224,24 @@ mod tests {
         assert_eq!(ws.active_tab(1), Some(10));
         ws.select_tab(20);
         assert_eq!(ws.active_tab(1), Some(20));
+    }
+
+    #[test]
+    fn mover_una_pestana_conserva_la_activa() {
+        let mut ws = workspace_with(&[10, 20, 30, 40]);
+        ws.select_tab(20);
+        ws.move_tab(20, 3);
+        assert_eq!(ws.window(1).unwrap().tabs(), &[10, 30, 40, 20]);
+        assert_eq!(ws.active_tab(1), Some(20));
+        // Mover otra por delante tampoco cambia la activa.
+        ws.move_tab(40, 0);
+        assert_eq!(ws.window(1).unwrap().tabs(), &[40, 10, 30, 20]);
+        assert_eq!(ws.active_tab(1), Some(20));
+        ws.move_tab(40, 99);
+        assert_eq!(ws.window(1).unwrap().tabs(), &[10, 30, 20, 40]);
+        assert_eq!(ws.active_tab(1), Some(20));
+        ws.move_tab(77, 0);
+        assert_eq!(ws.window(1).unwrap().tabs(), &[10, 30, 20, 40]);
     }
 
     #[test]
