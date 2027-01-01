@@ -1,0 +1,88 @@
+# Publica una versión al subir su etiqueta (v1.2.3). Lanzado a mano hace todo
+# menos publicar: los paquetes quedan como artefacto de la ejecución.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Comprobar versión
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - if: github.ref_type == 'tag'
+        run: packaging/version.sh "$GITHUB_REF_NAME"
+
+  check:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Compilar y empaquetar
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/build.sh
+      - run: packaging/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/packages/
+          if-no-files-found: error
+
+  install:
+    name: Instalar en ${{ matrix.image }} (${{ matrix.format }})
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:12", format: deb }
+          - { image: "debian:13", format: deb }
+          - { image: "ubuntu:22.04", format: deb }
+          - { image: "ubuntu:24.04", format: deb }
+          - { image: "fedora:latest", format: rpm }
+          - { image: "rockylinux/rockylinux:9", format: rpm }
+          - { image: "rockylinux/rockylinux:10", format: rpm }
+          - { image: "opensuse/tumbleweed", format: rpm }
+          - { image: "archlinux:latest", format: arch }
+          - { image: "debian:12", format: appimage }
+          - { image: "debian:12", format: tar }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist/packages
+      - run: packaging/test-install.sh "${{ matrix.image }}" "${{ matrix.format }}"
+
+  publish:
+    name: Publicar
+    if: github.ref_type == 'tag'
+    needs: [check, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+      - name: Crear la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          # Una versión como 1.0.0-rc.1 se marca como preliminar.
+          [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" packages/* \
+            --verify-tag --title "Termita ${GITHUB_REF_NAME#v}" --generate-notes "${flags[@]}"

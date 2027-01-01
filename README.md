@@ -38,7 +38,26 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 
 ## Instalación
 
-Termita se instala compilando el código fuente.
+Descarga el archivo de tu distribución desde la página de [versiones publicadas](https://github.com/labelenacha/Termita/releases). Son para equipos x86_64 (Intel o AMD de 64 bits).
+
+| Distribución | Archivo | Instalar, desde la carpeta de la descarga |
+|---|---|---|
+| Debian 12+, Ubuntu 22.04+, Linux Mint 21+ | `.deb` | `sudo apt install ./termita_*_amd64.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./termita-*.x86_64.rpm` |
+| RHEL, Rocky Linux y AlmaLinux 9+ | `.rpm` | Activa antes [EPEL](https://docs.fedoraproject.org/en-US/epel/getting-started/), que contiene `fish`; después, igual que en Fedora |
+| openSUSE Tumbleweed | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./termita-*.x86_64.rpm` |
+| Arch Linux y derivadas | `.pkg.tar.zst` | `sudo pacman -U ./termita-*-x86_64.pkg.tar.zst` |
+| Otras (glibc 2.34 o posterior) | `.AppImage` | `chmod +x Termita-*.AppImage` y ejecútalo |
+| Instalación manual | `.tar.gz` | `tar -xzf termita-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1` |
+
+Los paquetes `.deb`, `.rpm` y de Arch instalan también `fish` y las bibliotecas necesarias. Con la AppImage y el `.tar.gz` tienes que [instalar `fish`](https://fishshell.com/) tú.
+
+> [!IMPORTANT]
+> Termita ejecuta siempre `fish`, aunque tu shell predeterminada sea otra. No hace falta cambiarla, pero `fish` debe estar instalado.
+
+Los paquetes no están firmados. Para comprobar una descarga, baja también `SHA256SUMS` a la misma carpeta y ejecuta `sha256sum -c --ignore-missing SHA256SUMS`. Para actualizar, descarga la versión nueva e instálala igual.
+
+## Compilar desde el código
 
 ### Requisitos
 
@@ -50,9 +69,6 @@ Termita se instala compilando el código fuente.
 | [`fish`](https://fishshell.com/) | Shell que se ejecuta en cada pestaña |
 | `xdg-open` (paquete `xdg-utils`) | Abrir enlaces y archivos (opcional) |
 | `curl` | Instalar temas desde la tienda (opcional) |
-
-> [!IMPORTANT]
-> Termita ejecuta siempre `fish`, aunque tu shell predeterminada sea otra. No hace falta cambiarla, pero `fish` debe estar instalado.
 
 ### 1. Instalar las dependencias
 
@@ -346,6 +362,21 @@ cargo test                    # pruebas
 cargo clippy -- -D warnings   # análisis estático
 cargo fmt                     # formato
 ```
+
+### Publicar una versión
+
+1. Cambia `version` en `Cargo.toml`, ejecuta `cargo build` para actualizar `Cargo.lock` y sube el cambio a `main`.
+2. Crea y sube la etiqueta con esa misma versión: `git tag v0.2.0` y `git push origin v0.2.0`.
+
+GitHub Actions compila los paquetes, prueba a instalarlos en cada distribución y, si todo va bien, publica la versión. Para probarlo sin publicar, lanza a mano el workflow **Release** desde la pestaña *Actions*. En local, con Docker:
+
+```sh
+packaging/build.sh                        # compilar el binario portable
+packaging/package.sh                      # generar los paquetes en dist/packages
+packaging/test-install.sh debian:12 deb   # probar uno en un contenedor limpio
+```
+
+### Tecnología
 
 | Componente | Tecnología |
 |---|---|

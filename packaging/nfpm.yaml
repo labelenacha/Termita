@@ -1,0 +1,66 @@
+# Paquetes .deb, .rpm y de Arch. Lo usa packaging/package.sh.
+name: termita
+arch: amd64
+version: ${VERSION}
+release: 1
+maintainer: labelenacha <labelenacha@users.noreply.github.com>
+description: |-
+  Emulador de terminal gráfico
+  Pestañas que se separan en ventanas, bloques de comandos, panel de
+  archivos y plugins incorporados.
+vendor: Termita
+homepage: https://github.com/labelenacha/Termita
+license: MIT
+section: x11
+
+contents:
+  - src: dist/root/
+    dst: /
+    type: tree
+
+# Las bibliotecas gráficas se cargan al arrancar (dlopen): no aparecen en
+# `ldd`, así que hay que declararlas aquí.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.34)
+      - libgcc-s1
+      - fish
+      - libwayland-client0
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+    recommends:
+      - xdg-utils
+  # Por nombre de biblioteca: el del paquete cambia entre Fedora y openSUSE.
+  rpm:
+    depends:
+      - glibc >= 2.34
+      - libgcc_s.so.1()(64bit)
+      - fish
+      - libwayland-client.so.0()(64bit)
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - hicolor-icon-theme
+    recommends:
+      - xdg-utils
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - fish
+      - wayland
+      - libx11
+      - libxcursor
+      - libxi
+      - libxkbcommon
+      - libxkbcommon-x11
+      - hicolor-icon-theme
+      - xdg-utils
