@@ -15,6 +15,7 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Varias pestañas por ventana, cada una con su propia sesión de shell/PTY independiente.
 - Crear, cambiar y cerrar pestañas.
 - Sacar una pestaña de su ventana para crear una ventana nueva con esa pestaña, **sin reiniciar la sesión** (la sesión debe poder moverse entre ventanas).
+- Animaciones: las pestañas se despliegan al abrirse y dejan un hueco que se cierra al cerrarlas o sacarlas; los paneles laterales se deslizan. Duración en `[ui] animation_duration`.
 
 ## Hito 3 — Selección de texto y portapapeles (COMPLETADO)
 - Seleccionar texto con el ratón: arrastrar (carácter a carácter), doble clic (palabra), triple clic (línea). La selección vive en el `Term` de alacritty (coordenadas del grid), así que sobrevive al desplazamiento por el historial.

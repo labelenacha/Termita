@@ -34,6 +34,7 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 - **Tienda de plugins.** Instala paso a paso los temas que elijas de la colección de [Gogh](https://github.com/Gogh-Co/Gogh).
 - **Enlaces.** `Ctrl` + clic abre las URL y los hipervínculos del terminal.
 - **Ajustes desde la interfaz.** Tamaños, márgenes y atajos de teclado se modifican en un panel, con efecto inmediato.
+- **Animaciones suaves.** Las pestañas se despliegan y se pliegan, y los paneles se deslizan, para que se vea qué ha cambiado. Se ajustan o se quitan en `config.toml`.
 - **Bajo consumo de memoria.** Dibuja por software de forma predeterminada; el uso de la GPU es opcional.
 
 ## Instalación
@@ -243,6 +244,7 @@ respect_gitignore = true     # ocultar lo que excluye .gitignore
 
 [ui]
 font_size = 13.0             # texto de la barra de pestañas, menús y paneles
+animation_duration = 200.0   # ms que duran las animaciones de pestañas y paneles (0–2000; 0 = sin animaciones)
 
 [tabs]
 width = 230.0                # ancho de cada pestaña
