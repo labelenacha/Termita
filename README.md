@@ -172,7 +172,7 @@ Todos se pueden reasignar, salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág`.
 | Pestaña | Arrastrar fuera de la ventana o clic derecho | Sacarla a otra ventana |
 | Pestaña | Clic central o `×` | Cerrarla |
 | Carpetas | Clic en una carpeta | Expandirla o contraerla |
-| Carpetas | Clic derecho en una carpeta | Menú para entrar en ella con la shell |
+| Carpetas | Clic derecho en una carpeta | Menú para entrar en ella con la shell o copiar su nombre, su ruta relativa (a la carpeta de la shell) o su ruta absoluta |
 | Carpetas | Clic derecho en un archivo | Menú para abrirlo, abrir su carpeta, escribir su ruta en la terminal o copiar su nombre, su ruta relativa (a la carpeta de la shell) o su ruta absoluta |
 | Carpetas | Doble clic en un archivo | Escribir su ruta en el terminal |
 | Carpetas | `Ctrl` + clic en un archivo | Abrirlo con su aplicación predeterminada |
