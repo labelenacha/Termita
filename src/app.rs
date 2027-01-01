@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,7 +37,7 @@ use crate::session::{
 };
 use crate::settings::{Setting, Settings};
 use crate::settings_panel::{self, SettingsContent, SettingsTab};
-use crate::sidebar::{self, SidebarContent, SidebarTab};
+use crate::sidebar::{self, FileAction, MenuTarget, SidebarContent, SidebarTab};
 use crate::store::{Stage, Store, StoreEvent, StoreMessage};
 use crate::store_panel::{self, StoreContent};
 use crate::tab_bar::{self, BarState, MenuItem, TabLabel, TabSize, TerminalJoin};
@@ -126,8 +126,8 @@ struct WindowState {
     tree: Option<FileTree>,
     /// Última posición del puntero sobre el panel lateral.
     sidebar_cursor: Point,
-    /// Menú contextual abierto: carpeta y posición en la ventana.
-    menu: Option<(PathBuf, Point)>,
+    /// Menú contextual abierto: entrada del árbol y posición en la ventana.
+    menu: Option<(MenuTarget, Point)>,
     /// ¿Está desplegado el menú de Termita (flecha de la barra)?
     app_menu: bool,
     /// ¿Está abierto el diálogo «Acerca de Termita»?
@@ -279,8 +279,10 @@ pub enum Message {
     TreeRefresh(window::Id),
     /// Subir la raíz del árbol a su carpeta superior.
     TreeUp(window::Id),
-    /// Clic derecho en una carpeta del árbol: abre su menú contextual.
-    TreeContextMenu(window::Id, PathBuf),
+    /// Clic derecho en una entrada del árbol: abre su menú contextual.
+    TreeContextMenu(window::Id, MenuTarget),
+    /// Acción elegida en el menú contextual de un archivo.
+    TreeFileAction(window::Id, PathBuf, FileAction),
     /// El puntero se movió sobre el panel lateral (posición relativa a él).
     SidebarCursor(window::Id, Point),
     CloseMenu(window::Id),
@@ -643,17 +645,9 @@ impl Termita {
             Message::TreeClicked(_, path) if self.modifiers.control() && !path.is_dir() => {
                 open_link(&path.to_string_lossy());
             }
-            Message::TreeFileDoubleClicked(window, path) => {
-                if let Some(tab) = self.active_tab(window) {
-                    // Relativa a la carpeta de la shell si está dentro de ella.
-                    let cwd = tab.session.working_directory().unwrap_or_default();
-                    let shown = path.strip_prefix(&cwd).unwrap_or(&path);
-                    if !tab.session.insert_path(shown) {
-                        tracing::info!(
-                            "árbol: hay otro programa en primer plano; no se escribe nada"
-                        );
-                    }
-                }
+            Message::TreeFileDoubleClicked(window, path) => self.insert_tree_path(window, &path),
+            Message::TreeFileAction(window, path, action) => {
+                return self.run_file_action(window, &path, action);
             }
             Message::TreeClicked(window, path) => {
                 if let Some(tree) = self.windows.get_mut(&window).and_then(|w| w.tree.as_mut()) {
@@ -675,13 +669,13 @@ impl Termita {
                     state.sidebar_cursor = position;
                 }
             }
-            Message::TreeContextMenu(window, path) => {
+            Message::TreeContextMenu(window, target) => {
                 let margin = self.window_margin();
                 let bar_height = self.tab_size().height;
                 let menu_scale = self.ui_text_size() / sidebar::BASE_TEXT_SIZE;
                 if let Some(state) = self.windows.get_mut(&window) {
                     if let Some(tree) = state.tree.as_mut() {
-                        tree.select(&path);
+                        tree.select(target.path());
                     }
                     // El panel empieza bajo la barra de pestañas. El menú se
                     // desplaza si no cabe en la ventana.
@@ -690,9 +684,9 @@ impl Termita {
                         .min(state.size.width - sidebar::MENU_WIDTH * menu_scale)
                         .max(0.0);
                     let y = (cursor.y + margin + bar_height)
-                        .min(state.size.height - sidebar::MENU_HEIGHT * menu_scale)
+                        .min(state.size.height - target.menu_height() * menu_scale)
                         .max(0.0);
-                    state.menu = Some((path, Point::new(x, y)));
+                    state.menu = Some((target, Point::new(x, y)));
                 }
             }
             Message::CloseMenu(window) => {
@@ -1101,9 +1095,9 @@ impl Termita {
                     Point::new(x, margin + tab_size.height),
                 ))
             }
-            Some(state) => state.menu.as_ref().map(|(path, position)| {
+            Some(state) => state.menu.as_ref().map(|(target, position)| {
                 (
-                    sidebar::context_menu(window, path, &self.colors, ui_text),
+                    sidebar::context_menu(window, target, &self.colors, ui_text),
                     *position,
                 )
             }),
@@ -1802,6 +1796,55 @@ impl Termita {
     fn refresh_block_styles(&mut self) {
         self.block_styles = block_styles::load_all(block_styles::block_styles_dir().as_deref());
         self.apply_block_style();
+    }
+
+    /// Escribe la ruta de un archivo del árbol en la pestaña activa, relativa
+    /// a la carpeta de la shell si está dentro de ella.
+    fn insert_tree_path(&mut self, window: window::Id, path: &Path) {
+        if let Some(tab) = self.active_tab(window) {
+            let cwd = tab.session.working_directory().unwrap_or_default();
+            let shown = path.strip_prefix(&cwd).unwrap_or(path);
+            if !tab.session.insert_path(shown) {
+                tracing::info!("árbol: hay otro programa en primer plano; no se escribe nada");
+            }
+        }
+    }
+
+    /// Ejecuta una acción del menú contextual de un archivo y lo cierra.
+    fn run_file_action(
+        &mut self,
+        window: window::Id,
+        path: &Path,
+        action: FileAction,
+    ) -> Task<Message> {
+        let Some(state) = self.windows.get_mut(&window) else {
+            return Task::none();
+        };
+        state.menu = None;
+        let copied = match action {
+            FileAction::Open => {
+                open_link(&path.to_string_lossy());
+                return Task::none();
+            }
+            FileAction::OpenFolder => {
+                if let Some(folder) = path.parent() {
+                    open_link(&folder.to_string_lossy());
+                }
+                return Task::none();
+            }
+            FileAction::InsertPath => {
+                self.insert_tree_path(window, path);
+                return Task::none();
+            }
+            FileAction::CopyName => path.file_name().map(PathBuf::from),
+            FileAction::CopyRelativePath => {
+                state.tree.as_ref().map(|tree| tree.relative_path(path))
+            }
+            FileAction::CopyAbsolutePath => Some(path.to_path_buf()),
+        };
+        copied.map_or_else(Task::none, |text| {
+            iced::clipboard::write(text.to_string_lossy().into_owned())
+        })
     }
 
     fn tree_options(&self) -> TreeOptions {

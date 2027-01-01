@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
 
@@ -131,6 +131,12 @@ impl FileTree {
         }
     }
 
+    /// Ruta de una entrada relativa al directorio de trabajo de la shell, con
+    /// `..` si queda fuera de él (tras subir la raíz del árbol).
+    pub fn relative_path(&self, path: &Path) -> PathBuf {
+        relative_to(path, &self.cwd)
+    }
+
     /// Selecciona una entrada sin expandirla ni colapsarla.
     pub fn select(&mut self, path: &Path) {
         self.selected = Some(path.to_path_buf());
@@ -219,9 +225,36 @@ fn compare_entries(a: &Entry, b: &Entry) -> Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
+/// `path` relativa a la carpeta `base`; las dos, absolutas.
+fn relative_to(path: &Path, base: &Path) -> PathBuf {
+    let common = path
+        .components()
+        .zip(base.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = base.components().skip(common).map(|_| Component::ParentDir);
+    let relative: PathBuf = up.chain(path.components().skip(common)).collect();
+    if relative.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        relative
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_path_inside_and_outside_the_base() {
+        let relative = |path: &str, base: &str| relative_to(Path::new(path), Path::new(base));
+        assert_eq!(relative("/a/b/c.txt", "/a/b"), Path::new("c.txt"));
+        assert_eq!(relative("/a/b/d/c.txt", "/a/b"), Path::new("d/c.txt"));
+        assert_eq!(relative("/a/c.txt", "/a/b"), Path::new("../c.txt"));
+        assert_eq!(relative("/a/bc/x", "/a/b/d"), Path::new("../../bc/x"));
+        assert_eq!(relative("/a/x", "/"), Path::new("a/x"));
+        assert_eq!(relative("/a/b", "/a/b"), Path::new("."));
+    }
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 

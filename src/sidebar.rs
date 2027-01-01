@@ -5,8 +5,9 @@
 //! comandos ejecutados, el más reciente arriba).
 //!
 //! En la vista de carpetas, clic en una carpeta: la selecciona y la expande
-//! o colapsa. Clic en un archivo: lo selecciona. Clic derecho en una carpeta:
-//! menú contextual (entrar en ella con `cd`). `↑` sube la raíz un nivel.
+//! o colapsa. Clic en un archivo: lo selecciona. Clic derecho: menú
+//! contextual (en una carpeta, entrar en ella con `cd`; en un archivo, las
+//! acciones de [`FileAction`]). `↑` sube la raíz un nivel.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Program, Stroke};
 use iced::widget::text::{Shaping, Wrapping};
@@ -39,9 +40,68 @@ const HISTORY_ROWS: usize = 300;
 /// Filas de más que se dibujan por encima y por debajo de las visibles.
 const HISTORY_OVERSCAN: usize = 2;
 /// Ancho del menú contextual.
-pub const MENU_WIDTH: f32 = 210.0;
-/// Alto aproximado del menú contextual (para que no se salga de la ventana).
-pub const MENU_HEIGHT: f32 = 36.0;
+pub const MENU_WIDTH: f32 = 230.0;
+/// Alto aproximado de cada entrada del menú contextual y del marco que las
+/// rodea (para que el menú no se salga de la ventana).
+const MENU_ENTRY_HEIGHT: f32 = 27.0;
+const MENU_FRAME_HEIGHT: f32 = 9.0;
+
+/// Acciones del menú contextual de un archivo del árbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    Open,
+    OpenFolder,
+    InsertPath,
+    CopyName,
+    CopyRelativePath,
+    CopyAbsolutePath,
+}
+
+impl FileAction {
+    const ALL: [FileAction; 6] = [
+        FileAction::Open,
+        FileAction::OpenFolder,
+        FileAction::InsertPath,
+        FileAction::CopyName,
+        FileAction::CopyRelativePath,
+        FileAction::CopyAbsolutePath,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            FileAction::Open => "Abrir",
+            FileAction::OpenFolder => "Abrir su carpeta",
+            FileAction::InsertPath => "Escribir ruta en la terminal",
+            FileAction::CopyName => "Copiar nombre",
+            FileAction::CopyRelativePath => "Copiar ruta relativa",
+            FileAction::CopyAbsolutePath => "Copiar ruta absoluta",
+        }
+    }
+}
+
+/// Entrada del árbol sobre la que se abre un menú contextual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuTarget {
+    Folder(PathBuf),
+    File(PathBuf),
+}
+
+impl MenuTarget {
+    pub fn path(&self) -> &FsPath {
+        match self {
+            MenuTarget::Folder(path) | MenuTarget::File(path) => path,
+        }
+    }
+
+    /// Alto aproximado de su menú, sin escalar.
+    pub fn menu_height(&self) -> f32 {
+        let entries = match self {
+            MenuTarget::Folder(_) => 1,
+            MenuTarget::File(_) => FileAction::ALL.len(),
+        };
+        entries as f32 * MENU_ENTRY_HEIGHT + MENU_FRAME_HEIGHT
+    }
+}
 
 /// Colores del panel, derivados de la paleta del terminal.
 #[derive(Clone, Copy)]
@@ -501,14 +561,21 @@ fn row_view<'a>(
             .on_press(clicked)
             .style(move |_theme, status| row_style(status, selected, palette));
         mouse_area(row)
-            .on_right_press(Message::TreeContextMenu(window, entry.path.clone()))
+            .on_right_press(Message::TreeContextMenu(
+                window,
+                MenuTarget::Folder(entry.path.clone()),
+            ))
             .into()
     } else {
         // El botón se traga los clics; el `mouse_area` de dentro los recibe
         // antes para ver el doble clic. El botón queda para el resaltado.
         let inner = mouse_area(container(content).padding([2, 8]))
             .on_press(clicked.clone())
-            .on_double_click(Message::TreeFileDoubleClicked(window, entry.path.clone()));
+            .on_double_click(Message::TreeFileDoubleClicked(window, entry.path.clone()))
+            .on_right_press(Message::TreeContextMenu(
+                window,
+                MenuTarget::File(entry.path.clone()),
+            ));
         button(inner)
             .width(Fill)
             .padding(0)
@@ -518,25 +585,41 @@ fn row_view<'a>(
     }
 }
 
-/// Menú contextual de una carpeta del árbol.
+/// Menú contextual de una carpeta o un archivo del árbol.
 pub fn context_menu<'a>(
     window: window::Id,
-    path: &FsPath,
+    target: &MenuTarget,
     scheme: &ColorScheme,
     text_size: f32,
 ) -> Element<'a, Message> {
     let palette = Palette::from_scheme(scheme, text_size);
-    let enter = button(
-        text("Entrar en la carpeta")
-            .size(palette.text_size)
-            .color(color(palette.text)),
-    )
-    .width(Fill)
-    .padding([5, 10])
-    .on_press(Message::EnterDirectory(window, path.to_path_buf()))
-    .style(move |_theme, status| row_style(status, false, palette));
+    let entry = |label: &'static str, message: Message| -> Element<'a, Message> {
+        button(
+            text(label)
+                .size(palette.text_size)
+                .color(color(palette.text))
+                .wrapping(Wrapping::None),
+        )
+        .width(Fill)
+        .padding([5, 10])
+        .on_press(message)
+        .style(move |_theme, status| row_style(status, false, palette))
+        .into()
+    };
+    let entries = match target {
+        MenuTarget::Folder(path) => column![entry(
+            "Entrar en la carpeta",
+            Message::EnterDirectory(window, path.clone()),
+        )],
+        MenuTarget::File(path) => column(FileAction::ALL.map(|action| {
+            entry(
+                action.label(),
+                Message::TreeFileAction(window, path.clone(), action),
+            )
+        })),
+    };
 
-    container(column![enter])
+    container(entries)
         .width(palette.scale(MENU_WIDTH))
         .padding(3)
         .style(move |_theme| container::Style {
