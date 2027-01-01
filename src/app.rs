@@ -24,6 +24,7 @@ use iced::{
 };
 
 use crate::about;
+use crate::background_blur::{self, BlurShape};
 use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
 use crate::config::{ColorScheme, Config};
 use crate::file_tree::{FileTree, TreeOptions};
@@ -124,6 +125,10 @@ struct WindowState {
     size: Size,
     /// ¿Está maximizada? (cambia el icono del botón y quita los bordes).
     maximized: bool,
+    /// ¿Existe ya en el escritorio?
+    opened: bool,
+    /// Último desenfoque pedido al compositor.
+    blur: Option<BlurShape>,
     /// Tamaño en celdas del área del terminal (para crear pestañas nuevas).
     terminal: Option<TerminalSize>,
     /// Última posición conocida del cursor durante un arrastre.
@@ -185,6 +190,8 @@ impl WindowState {
         Self {
             size,
             maximized: false,
+            opened: false,
+            blur: None,
             terminal: None,
             cursor: None,
             cursor_left: false,
@@ -346,6 +353,8 @@ pub enum Message {
     MouseReleased(window::Id),
     WindowResized(window::Id, Size),
     WindowClosed(window::Id),
+    /// Se pidió al compositor otro desenfoque para una ventana.
+    BlurUpdated,
     /// Botones, arrastre y bordes del marco propio de la ventana.
     Frame(window::Id, FrameAction),
     /// Si la ventana quedó maximizada tras cambiar de tamaño.
@@ -526,7 +535,11 @@ impl Termita {
         }
         self.sync_tab_scroll();
         self.sync_trees();
-        task
+        let blur = self.sync_blur();
+        if blur.units() == 0 {
+            return task;
+        }
+        Task::batch([task, blur])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -536,6 +549,7 @@ impl Termita {
             Message::AnimationFrame => self.reorder_dragged(),
             Message::WindowOpened(window) => {
                 if let Some(state) = self.windows.get_mut(&window) {
+                    state.opened = true;
                     state.tab_motion.start(self.now);
                 }
             }
@@ -749,7 +763,10 @@ impl Termita {
                     FrameAction::Resize(direction) => window::drag_resize(window, direction),
                 };
             }
+            // El redibujado que sigue a todo mensaje confirma el cambio.
+            Message::BlurUpdated => {}
             Message::WindowClosed(window) => {
+                background_blur::forget(window);
                 for id in self.workspace.remove_window(window) {
                     self.sessions.remove(&id);
                 }
@@ -1045,12 +1062,7 @@ impl Termita {
         let ui_text = self.ui_text_size();
         let app_menu_open = state.is_some_and(|state| state.app_menu);
         let maximized = state.is_some_and(|state| state.maximized);
-        // Maximizada llega a los bordes de la pantalla: esquinas rectas.
-        let corner_radius = if maximized || !self.rounded_corners() {
-            0.0
-        } else {
-            window_frame::corner_radius(self.config.window.corner_radius)
-        };
+        let corner_radius = self.window_radius(maximized);
         let margin = self.window_margin();
         let translucency = self.translucency();
         // Con margen, el contenido ya no toca las esquinas de la ventana.
@@ -2309,7 +2321,7 @@ impl Termita {
         self.workspace.open_window(id, session);
         self.windows
             .insert(id, WindowState::new(size, self.animation_duration()));
-        open.discard()
+        open.map(Message::WindowOpened)
     }
 
     /// Lanza una sesión nueva. Si no se conoce el tamaño en celdas, se estima
@@ -2384,9 +2396,14 @@ impl Termita {
         window_frame::margin(self.config.window.margin)
     }
 
-    /// ¿Llevan las ventanas las esquinas redondeadas?
-    fn rounded_corners(&self) -> bool {
-        self.transparency && window_frame::corner_radius(self.config.window.corner_radius) > 0.0
+    /// Radio de las esquinas de una ventana. Maximizada llega a los bordes de la
+    /// pantalla: esquinas rectas.
+    fn window_radius(&self, maximized: bool) -> f32 {
+        if maximized || !self.transparency {
+            0.0
+        } else {
+            window_frame::corner_radius(self.config.window.corner_radius)
+        }
     }
 
     /// Opacidad de la barra, los paneles y el margen.
@@ -2396,6 +2413,38 @@ impl Termita {
         } else {
             Translucency::OPAQUE
         }
+    }
+
+    /// Zona que hay que desenfocar detrás de una ventana.
+    fn blur_shape(&self, state: &WindowState) -> Option<BlurShape> {
+        if self.translucency().is_opaque() || !self.settings.blur(&self.config) {
+            return None;
+        }
+        Some(BlurShape {
+            size: state.size,
+            radius: self.window_radius(state.maximized),
+        })
+    }
+
+    /// Pide al compositor el desenfoque de las ventanas en las que cambió.
+    fn sync_blur(&mut self) -> Task<Message> {
+        let changed: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(_, state)| state.opened)
+            .map(|(id, state)| (*id, self.blur_shape(state)))
+            .filter(|(id, shape)| self.windows[id].blur != *shape)
+            .collect();
+        if changed.is_empty() {
+            return Task::none();
+        }
+        Task::batch(changed.into_iter().map(|(id, shape)| {
+            if let Some(state) = self.windows.get_mut(&id) {
+                state.blur = shape;
+            }
+            window::run(id, move |window| background_blur::apply(id, window, shape))
+                .map(|()| Message::BlurUpdated)
+        }))
     }
 
     fn window_settings(&self, size: Size) -> window::Settings {

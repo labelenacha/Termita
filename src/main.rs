@@ -2,6 +2,7 @@
 
 mod about;
 mod app;
+mod background_blur;
 mod block_styles;
 mod blocks;
 mod colors;

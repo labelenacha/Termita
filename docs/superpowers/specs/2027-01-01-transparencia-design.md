@@ -45,10 +45,10 @@ La opción `blur` de `iced` no sirve aquí: `winit` 0.30.13 solo habla `org_kde_
 - Comprueba que el compositor anuncia el protocolo y la capacidad `blur`. Si falta, lo anota en el log y queda la transparencia sin desenfoque.
 - La región es el rectángulo de la ventana con las esquinas recortadas por filas. Ese cálculo es lógica pura con tests.
 - La región se renueva al abrir, redimensionar, maximizar o cambiar los ajustes, y se retira con opacidad 100 o el desenfoque apagado. Solo surte efecto en el siguiente `commit` de la superficie, así que hay que asegurar un redibujado.
-- El objeto del efecto se destruye **antes** que la ventana: usarlo después es un error de protocolo que cortaría la conexión y cerraría todas las ventanas.
+- La región solo se cambia dentro de `window::run`, que no se ejecuta si la ventana ya no existe: hacerlo con la superficie destruida es un error de protocolo que cerraría todas las ventanas. El objeto del efecto se destruye al recibir `WindowClosed`, algo que el protocolo sí permite.
 
 ### Dependencias nuevas
-`wayland-client` (con `system`) y `wayland-protocols` (con `client` y `staging`), solo en Linux. Ambas ya se compilan a través de `winit`; se usan las mismas versiones de `Cargo.lock`.
+`wayland-client` (con `system`) y `wayland-protocols` (con `client` y `staging`). Ambas ya se compilan a través de `winit`; se usan las mismas versiones de `Cargo.lock`.
 
 ## Orden de trabajo
 1. **Prueba desechable** del desenfoque en KWin: confirma que se puede usar la superficie de `winit` y que cerrar y redimensionar ventanas es seguro. Si falla, se para y se revisa el enfoque.
