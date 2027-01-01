@@ -160,11 +160,17 @@ pub struct UiConfig {
     /// Tamaño del texto de la interfaz en píxeles (el del terminal es
     /// `[font] size`).
     pub font_size: f32,
+    /// Lo que duran las animaciones de pestañas y paneles, en milisegundos
+    /// (0 = sin animaciones).
+    pub animation_duration: f32,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { font_size: 13.0 }
+        Self {
+            font_size: 13.0,
+            animation_duration: 200.0,
+        }
     }
 }
 

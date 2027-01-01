@@ -31,7 +31,7 @@ use crate::links::{self, Link};
 pub struct SessionId(u64);
 
 impl SessionId {
-    fn next() -> Self {
+    pub fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }

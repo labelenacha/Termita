@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
 use anyhow::Context;
@@ -18,7 +18,10 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::{column, container, mouse_area, pin, row, stack};
-use iced::{Border, Element, Event, Fill, Padding, Point, Size, Subscription, Task, Theme, window};
+use iced::{
+    Animation, Border, Element, Event, Fill, Padding, Point, Size, Subscription, Task, Theme,
+    window,
+};
 
 use crate::about;
 use crate::block_styles::{self, BlockStyle, BlockStyleEntry, BlockStyleId};
@@ -30,8 +33,10 @@ use crate::history::History;
 use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
 use crate::links::Link;
+use crate::motion::{self, Slot, TabMotion};
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
+use crate::reveal::{Anchor, Inner, reveal};
 use crate::session::{
     FISH_INTEGRATION, Session, SessionEvent, SessionId, SessionOptions, TerminalSize,
 };
@@ -95,6 +100,9 @@ pub struct Termita {
     drag: Option<Drag>,
     /// ¿Admiten transparencia las ventanas? (para redondear las esquinas).
     transparency: bool,
+    /// Momento del último mensaje. Las animaciones se dibujan y se dan por
+    /// terminadas con este mismo reloj, para no dejar ninguna a medias.
+    now: Instant,
 }
 
 /// Una pestaña: una sesión y su título.
@@ -149,10 +157,18 @@ struct WindowState {
     settings_tab: SettingsTab,
     /// Acción cuyo nuevo atajo se espera (la próxima tecla pulsada).
     capturing: Option<Action>,
+    /// Pestañas que se despliegan o se pliegan.
+    tab_motion: TabMotion<SessionId>,
+    /// Cuánto asoma el panel lateral. Sigue a `sidebar_open`.
+    sidebar_motion: Animation<bool>,
+    /// Cuánto asoma el panel derecho. Sigue a `plugin_panel`/`settings_panel`.
+    right_motion: Animation<bool>,
+    /// Último panel derecho abierto: el que se ve mientras se cierra.
+    right_panel: RightPanel,
 }
 
 impl WindowState {
-    fn new(size: Size) -> Self {
+    fn new(size: Size, animation: Duration) -> Self {
         Self {
             size,
             maximized: false,
@@ -176,7 +192,44 @@ impl WindowState {
             settings_panel: false,
             settings_tab: SettingsTab::Appearance,
             capturing: None,
+            tab_motion: TabMotion::default(),
+            sidebar_motion: motion::fade(false, animation),
+            right_motion: motion::fade(false, animation),
+            right_panel: RightPanel::Plugins,
         }
+    }
+
+    /// Panel derecho abierto.
+    fn open_panel(&self) -> Option<RightPanel> {
+        if self.plugin_panel {
+            Some(RightPanel::Plugins)
+        } else if self.settings_panel {
+            Some(RightPanel::Settings)
+        } else {
+            None
+        }
+    }
+
+    /// Pone en marcha los paneles que se han abierto o cerrado y olvida las
+    /// animaciones terminadas.
+    fn sync_motion(&mut self, now: Instant) {
+        if self.sidebar_motion.value() != self.sidebar_open {
+            self.sidebar_motion.go_mut(self.sidebar_open, now);
+        }
+        let open = self.open_panel();
+        if let Some(panel) = open {
+            self.right_panel = panel;
+        }
+        if self.right_motion.value() != open.is_some() {
+            self.right_motion.go_mut(open.is_some(), now);
+        }
+        self.tab_motion.prune(now);
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        !self.tab_motion.is_idle()
+            || self.sidebar_motion.is_animating(now)
+            || self.right_motion.is_animating(now)
     }
 
     /// ¿Está el cursor fuera de la ventana?
@@ -228,6 +281,10 @@ struct Drag {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// Un frame más de las animaciones en marcha.
+    AnimationFrame,
+    /// Ya está en pantalla la ventana de una pestaña sacada de otra.
+    WindowOpened(window::Id),
     Session(SessionId, SessionEvent),
     KeyPressed {
         window: window::Id,
@@ -379,6 +436,7 @@ impl Termita {
             windows: HashMap::new(),
             drag: None,
             transparency: window_frame::rounded_corners_supported(),
+            now: Instant::now(),
         };
         if app.plugins.is_enabled(Plugin::Themes) {
             let saved = app.plugins.theme();
@@ -429,13 +487,24 @@ impl Termita {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.now = Instant::now();
         let task = self.handle(message);
         self.sync_trees();
+        for state in self.windows.values_mut() {
+            state.sync_motion(self.now);
+        }
         task
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            // El reloj ya avanzó en `update`.
+            Message::AnimationFrame => {}
+            Message::WindowOpened(window) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.tab_motion.start(self.now);
+                }
+            }
             Message::Session(id, event) => {
                 let Some(tab) = self.sessions.get_mut(&id) else {
                     return Task::none();
@@ -879,25 +948,28 @@ impl Termita {
             return container(column![]).into();
         };
 
-        let labels = tabs
-            .tabs()
-            .iter()
-            .map(|id| TabLabel {
-                id: *id,
-                title: self
-                    .sessions
-                    .get(id)
-                    .and_then(|tab| tab.title.clone())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| DEFAULT_TAB_TITLE.to_owned()),
+        let state = self.windows.get(&window);
+        let now = self.now;
+        let labels: Vec<TabLabel> = state
+            .map(|state| state.tab_motion.arrange(tabs.tabs(), now))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(slot, progress)| match slot {
+                Slot::Tab(id) => TabLabel {
+                    id: Some(id),
+                    title: self.tab_title(id),
+                    progress,
+                },
+                Slot::Ghost(title) => TabLabel {
+                    id: None,
+                    title: title.to_owned(),
+                    progress,
+                },
             })
             .collect();
-        let state = self.windows.get(&window);
         let sidebar_tabs = self.sidebar_tabs();
         let has_sidebar = !sidebar_tabs.is_empty();
         let sidebar_open = has_sidebar && state.is_some_and(|state| state.sidebar_open);
-        let plugin_panel_open = state.is_some_and(|state| state.plugin_panel);
-        let settings_panel_open = state.is_some_and(|state| state.settings_panel);
         let tab_size = self.tab_size();
         let ui_text = self.ui_text_size();
         let app_menu_open = state.is_some_and(|state| state.app_menu);
@@ -913,21 +985,32 @@ impl Termita {
         let inner_radius = if margin > 0.0 { 0.0 } else { corner_radius };
         // Bordes del terminal entre los paneles abiertos.
         let width = state.map_or(0.0, |state| state.size.width) - margin * 2.0;
-        let mut edges = (0.0, width);
-        if sidebar_open {
-            edges.0 += self.config.sidebar.width;
-        }
-        if plugin_panel_open {
-            edges.1 -= plugin_panel::width(ui_text);
-        }
-        if settings_panel_open {
-            edges.1 -= settings_panel::width(ui_text);
-        }
-        let join = TerminalJoin::new(tabs.active_index(), has_sidebar, tab_size, edges, width);
+        // Lo que asoma cada panel: todo, nada o una parte mientras se desliza.
+        let sidebar_width = self.config.sidebar.width;
+        let sidebar_visible = state.filter(|_| has_sidebar).map_or(0.0, |state| {
+            motion::visible(sidebar_width, motion::progress(&state.sidebar_motion, now))
+        });
+        let right_open = state.is_some_and(|state| state.open_panel().is_some());
+        let right_width = match state.map(|state| state.right_panel) {
+            Some(RightPanel::Settings) => settings_panel::width(ui_text),
+            _ => plugin_panel::width(ui_text),
+        };
+        let right_visible = state.map_or(0.0, |state| {
+            motion::visible(right_width, motion::progress(&state.right_motion, now))
+        });
+        let edges = (sidebar_visible, width - right_visible);
+        // El terminal toma desde el principio el tamaño que tendrá al final:
+        // la shell recibe un solo cambio de tamaño, no uno por frame.
+        let settled = |open: bool, width: f32| if open { width } else { 0.0 };
+        let pending = (sidebar_visible - settled(sidebar_open, sidebar_width))
+            + (right_visible - settled(right_open, right_width));
+        let active_tab = tabs.active();
+        let span = active_tab.map_or((0.0, 0.0), |id| tab_bar::tab_span(&labels, id, tab_size));
+        let join = TerminalJoin::new(span, has_sidebar, edges, width);
         let bar = tab_bar::view(
             window,
             labels,
-            tabs.active_index(),
+            active_tab,
             BarState {
                 sidebar_open: has_sidebar.then_some(sidebar_open),
                 menu_open: app_menu_open,
@@ -970,10 +1053,27 @@ impl Termita {
                 None => column![].into(),
             };
 
+        // El contenido de una pestaña nueva aparece desde el color de fondo.
+        let progress = state
+            .zip(active_tab)
+            .map_or(1.0, |(state, id)| state.tab_motion.progress(id, now));
+        let mut terminal = stack![terminal];
+        if progress < 1.0 {
+            let veil = background.scale_alpha(1.0 - progress);
+            terminal = terminal.push(
+                container(column![])
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_theme| container::background(veil)),
+            );
+        }
         let terminal = container(terminal)
             .width(Fill)
             .height(Fill)
-            .padding(self.settings.value(Setting::Padding, &self.config))
+            .padding(self.settings.value(Setting::Padding, &self.config));
+        let terminal = container(reveal(terminal, Fill, Inner::Offset(pending), Anchor::Left))
+            .width(Fill)
+            .height(Fill)
             .style(move |_theme| container::Style {
                 background: Some(background.into()),
                 border: Border {
@@ -990,7 +1090,9 @@ impl Termita {
             });
 
         let mut body = row![];
-        if sidebar_open && let Some(state) = state {
+        if sidebar_visible > 0.0
+            && let Some(state) = state
+        {
             let active = self.sidebar_tab(state, &sidebar_tabs);
             let content = SidebarContent {
                 tabs: sidebar_tabs,
@@ -1002,17 +1104,38 @@ impl Termita {
                 // Cota superior del alto de la lista: el de la ventana.
                 history_height: state.size.height,
             };
-            body = body.push(sidebar::view(
+            let panel = sidebar::view(
                 window,
                 content,
-                self.config.sidebar.width,
+                sidebar_width,
                 &self.colors,
                 ui_text,
                 inner_radius,
-            ));
+            );
+            body = body.push(
+                reveal(
+                    panel,
+                    sidebar_visible,
+                    Inner::Fixed(sidebar_width),
+                    Anchor::Right,
+                )
+                .interactive(sidebar_open),
+            );
         }
         body = body.push(terminal);
-        if plugin_panel_open && let Some(state) = state {
+        let right_panel = state
+            .filter(|_| right_visible > 0.0)
+            .map(|state| (state, state.right_panel));
+        let slide = |panel| {
+            reveal(
+                panel,
+                right_visible,
+                Inner::Fixed(right_width),
+                Anchor::Left,
+            )
+            .interactive(right_open)
+        };
+        if let Some((state, RightPanel::Plugins)) = right_panel {
             let themes_enabled = self.plugins.is_enabled(Plugin::Themes);
             let fonts_enabled = self.plugins.is_enabled(Plugin::Fonts);
             let block_styles_enabled = self.plugins.is_enabled(Plugin::BlockStyles);
@@ -1023,7 +1146,7 @@ impl Termita {
                 tab => tab,
             };
             let active_theme = self.plugins.theme();
-            body = body.push(plugin_panel::view(
+            body = body.push(slide(plugin_panel::view(
                 window,
                 PanelContent {
                     tab,
@@ -1049,10 +1172,10 @@ impl Termita {
                 &self.colors,
                 ui_text,
                 inner_radius,
-            ));
+            )));
         }
-        if settings_panel_open && let Some(state) = state {
-            body = body.push(settings_panel::view(
+        if let Some((state, RightPanel::Settings)) = right_panel {
+            body = body.push(slide(settings_panel::view(
                 window,
                 SettingsContent {
                     tab: state.settings_tab,
@@ -1066,7 +1189,7 @@ impl Termita {
                 &self.colors,
                 ui_text,
                 inner_radius,
-            ));
+            )));
         }
 
         let body = stack![body, tab_bar::panel_fillets(join, &self.colors)]
@@ -1179,6 +1302,17 @@ impl Termita {
             Subscription::none()
         };
 
+        // Solo se piden frames mientras algo se mueve.
+        let animating = self
+            .windows
+            .values()
+            .any(|state| state.is_animating(self.now));
+        let frames = if animating {
+            window::frames().map(|_| Message::AnimationFrame)
+        } else {
+            Subscription::none()
+        };
+
         let sessions = self.sessions.values().map(|tab| {
             Subscription::run_with(
                 SessionEvents {
@@ -1193,6 +1327,7 @@ impl Termita {
             [
                 input,
                 drag,
+                frames,
                 window::close_events().map(Message::WindowClosed),
             ]
             .into_iter()
@@ -1869,10 +2004,49 @@ impl Termita {
         let cwd = self.active_working_directory(window);
         if let Some(session) = self.spawn_session(cwd, terminal, size) {
             self.workspace.add_tab(window, session);
+            let duration = self.animation_duration();
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.tab_motion.add(session, duration);
+                state.tab_motion.start(self.now);
+            }
         }
     }
 
+    /// Una pestaña va a salir de su ventana (cerrada o sacada a otra): deja un
+    /// hueco que se cierra poco a poco.
+    fn collapse_tab(&mut self, id: SessionId) {
+        let Some(window) = self.workspace.window_of(id) else {
+            return;
+        };
+        let index = self
+            .workspace
+            .window(window)
+            .and_then(|tabs| tabs.tabs().iter().position(|tab| *tab == id));
+        let title = self.tab_title(id);
+        let duration = self.animation_duration();
+        if let (Some(index), Some(state)) = (index, self.windows.get_mut(&window)) {
+            state
+                .tab_motion
+                .remove(id, index, title, duration, self.now);
+        }
+    }
+
+    fn tab_title(&self, id: SessionId) -> String {
+        self.sessions
+            .get(&id)
+            .and_then(|tab| tab.title.clone())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| DEFAULT_TAB_TITLE.to_owned())
+    }
+
+    fn animation_duration(&self) -> Duration {
+        let millis = self.config.ui.animation_duration;
+        // Un valor sin sentido (negativo, `nan`) equivale a no animar.
+        Duration::from_millis(millis.clamp(0.0, 2000.0) as u64)
+    }
+
     fn close_tab(&mut self, id: SessionId) -> Task<Message> {
+        self.collapse_tab(id);
         // Al soltar la sesión se cierra el PTY y la shell recibe SIGHUP.
         self.sessions.remove(&id);
         if self.drag.is_some_and(|drag| drag.tab == id) {
@@ -1905,15 +2079,21 @@ impl Termita {
             .map_or_else(|| self.default_window_size(), |state| state.size);
 
         let (new_window, open) = window::open(self.window_settings(size));
+        self.collapse_tab(id);
         self.workspace.detach(id, new_window);
-        self.windows.insert(new_window, WindowState::new(size));
-        open.discard()
+        let duration = self.animation_duration();
+        let mut state = WindowState::new(size, duration);
+        // En su ventana se despliega cuando esta ya se ve (`WindowOpened`).
+        state.tab_motion.add(id, duration);
+        self.windows.insert(new_window, state);
+        open.map(Message::WindowOpened)
     }
 
     fn open_window(&mut self, session: SessionId, size: Size) -> Task<Message> {
         let (id, open) = window::open(self.window_settings(size));
         self.workspace.open_window(id, session);
-        self.windows.insert(id, WindowState::new(size));
+        self.windows
+            .insert(id, WindowState::new(size, self.animation_duration()));
         open.discard()
     }
 

@@ -18,10 +18,6 @@ impl<T: Copy + PartialEq> WindowTabs<T> {
         &self.tabs
     }
 
-    pub fn active_index(&self) -> usize {
-        self.active
-    }
-
     pub fn active(&self) -> Option<T> {
         self.tabs.get(self.active).copied()
     }

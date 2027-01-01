@@ -485,6 +485,18 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
     stack![canvas(view).width(Length::Fill).height(Length::Fill), paint].into()
 }
 
+/// Recorta los lados de una capa a lo visible. El alto no se toca: su alargue
+/// decide qué se repinta (ver `TerminalPaint::draw`).
+fn clip_sides(layer: Rectangle, viewport: &Rectangle) -> Rectangle {
+    let left = layer.x.max(viewport.x);
+    let right = (layer.x + layer.width).min(viewport.x + viewport.width);
+    Rectangle {
+        x: left,
+        width: (right - left).max(0.0),
+        ..layer
+    }
+}
+
 /// Dibuja el grid de una sesión con las primitivas del renderizador
 /// (`fill_quad`/`fill_text`) en vez de las del `canvas`.
 ///
@@ -530,7 +542,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<PaintState>();
         let bounds = layout.bounds();
@@ -561,6 +573,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
             width: bounds.width + 2.0 * side,
             height: bounds.height + side + f32::from(state.generation.get() % LAYER_CYCLE),
         };
+        // Una capa no hereda el recorte de la de fuera: mientras un panel se
+        // desliza (`Reveal`), el terminal no debe asomar por encima de él.
+        let layer = clip_sides(layer, viewport);
         let origin = bounds.position();
         renderer.with_layer(layer, |renderer| {
             emit(renderer, origin, self.metrics, &painter.commands);
@@ -592,7 +607,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalPaint<'_> {
         }
         // Los cursores que no son de bloque van encima del texto.
         if !painter.overlay.is_empty() {
-            renderer.with_layer(bounds, |renderer| {
+            renderer.with_layer(clip_sides(bounds, viewport), |renderer| {
                 emit(renderer, origin, self.metrics, &painter.overlay);
             });
         }
