@@ -46,8 +46,9 @@ const CONTROL_RADIUS: f32 = 4.0;
 /// Radio máximo de las esquinas de la ventana.
 const MAX_CORNER_RADIUS: f32 = 24.0;
 
-/// ¿Puede ser transparente la ventana? Solo está garantizado en Wayland y dibujando por software (con el parche de
-/// `vendor/softbuffer`); con la GPU puede salir vacía o translúcida.
+/// ¿Puede ser transparente la ventana? Solo está garantizado en Wayland y
+/// dibujando por software (con el parche de `vendor/softbuffer`); con la GPU
+/// puede salir vacía o translúcida.
 pub fn transparency_supported() -> bool {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
     // `main` siempre define `ICED_BACKEND`, salvo que ya lo hiciera el usuario.

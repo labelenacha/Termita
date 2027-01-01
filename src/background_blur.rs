@@ -43,7 +43,9 @@ pub struct RegionRect {
 /// Rectángulos que cubren la forma sin salirse de sus esquinas: una fila por
 /// píxel de alto en las esquinas y uno solo para el resto.
 pub fn region(shape: BlurShape) -> Vec<RegionRect> {
-    let (width, height) = (shape.size.width as i32, shape.size.height as i32);
+    // Con escalas fraccionarias, iced da tamaños lógicos con decimales.
+    let width = shape.size.width.round() as i32;
+    let height = shape.size.height.round() as i32;
     let radius = shape.radius.min(width.min(height) as f32 / 2.0).max(0.0);
     let rows = (radius.ceil() as i32).min(height / 2);
     let mut rects = vec![RegionRect {
@@ -113,7 +115,7 @@ pub fn forget(id: window::Id) {
     {
         // A diferencia de cambiar la región, destruirlo sin superficie es válido.
         effect.destroy();
-        let _ = client.connection.flush();
+        client.flush();
     }
 }
 
@@ -158,6 +160,12 @@ impl Client {
         })
     }
 
+    /// Envía lo pendiente. Si el compositor está saturado, sigue en cola y sale
+    /// con el próximo envío; una conexión rota ya la detecta `winit`.
+    fn flush(&self) {
+        let _ = self.connection.flush();
+    }
+
     fn apply(
         &mut self,
         id: window::Id,
@@ -168,7 +176,7 @@ impl Client {
         let Some(shape) = shape else {
             if let Some(effect) = self.effects.get(&id) {
                 effect.set_blur_region(None);
-                self.connection.flush()?;
+                self.flush();
             }
             return Ok(());
         };
@@ -187,7 +195,7 @@ impl Client {
             effect.set_blur_region(Some(&area));
             area.destroy();
         }
-        self.connection.flush()?;
+        self.flush();
         Ok(())
     }
 }
@@ -262,6 +270,13 @@ mod tests {
             height: 100,
         };
         assert_eq!(region(shape(200.0, 100.0, 0.0)), [whole]);
+    }
+
+    #[test]
+    fn con_escala_fraccionaria_llega_hasta_el_borde() {
+        // 1001 px al 125 % son 1251 físicos, que iced da como 1000,8 lógicos.
+        let rects = region(shape(1000.8, 600.8, 0.0));
+        assert_eq!((rects[0].width, rects[0].height), (1001, 601));
     }
 
     #[test]
