@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
 use anyhow::Context;
@@ -41,6 +41,7 @@ use crate::sidebar::{self, FileAction, MenuTarget, SidebarContent, SidebarTab};
 use crate::store::{Stage, Store, StoreEvent, StoreMessage};
 use crate::store_panel::{self, StoreContent};
 use crate::tab_bar::{self, BarState, MenuItem, TabLabel, TabSize, TerminalJoin};
+use crate::tab_strip::{StripState, TabStrip};
 use crate::terminal_view::{
     self, CellMetrics, PowerOptions, SelectionEvent, TerminalView, TrailOptions,
 };
@@ -49,6 +50,11 @@ use crate::window_frame::{self, FrameAction};
 use crate::workspace::Workspace;
 
 const APP_NAME: &str = "Termita";
+/// Píxeles que hay que mover una pestaña pulsada para empezar a arrastrarla.
+const TAB_DRAG_THRESHOLD: f32 = 5.0;
+/// Tope del tiempo entre dos frames al desplazar las pestañas, para no dar un
+/// salto si uno tarda.
+const MAX_FRAME_TIME: f32 = 0.05;
 /// Radio de las esquinas inferiores del terminal cuando la ventana lleva margen.
 const TERMINAL_RADIUS: f32 = 10.0;
 const DEFAULT_TAB_TITLE: &str = "Terminal";
@@ -113,6 +119,11 @@ struct WindowState {
     /// Última posición conocida del cursor durante un arrastre.
     cursor: Option<Point>,
     cursor_left: bool,
+    /// Desplazamiento de las pestañas de la barra.
+    tab_scroll: f32,
+    /// Pestaña activa y ancho disponible la última vez que se colocó la barra:
+    /// si cambian, se desplaza hasta mostrar la activa.
+    tab_shown: Option<(SessionId, f32)>,
     /// ¿Está abierto el panel lateral?
     sidebar_open: bool,
     /// Pestaña elegida del panel lateral.
@@ -159,6 +170,8 @@ impl WindowState {
             terminal: None,
             cursor: None,
             cursor_left: false,
+            tab_scroll: 0.0,
+            tab_shown: None,
             sidebar_open: false,
             sidebar_tab: SidebarTab::Folders,
             history_export: None,
@@ -224,6 +237,14 @@ enum RightPanel {
 struct Drag {
     window: window::Id,
     tab: SessionId,
+    /// Dónde se pulsó, en la ventana.
+    origin: Point,
+    /// Punto de la pestaña por el que se ha cogido, desde su borde izquierdo.
+    grab: f32,
+    /// ¿Se ha movido ya lo suficiente para no ser un simple clic?
+    moving: bool,
+    /// Último frame del desplazamiento automático en curso.
+    last_frame: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,7 +275,12 @@ pub enum Message {
     NewTab(window::Id),
     NewWindow(window::Id),
     CloseTab(SessionId),
-    TabPressed(window::Id, SessionId),
+    /// Botón izquierdo sobre una pestaña, en un punto de la ventana.
+    TabPressed(window::Id, SessionId, Point),
+    /// Nuevo desplazamiento de las pestañas (rueda o deslizador).
+    TabsScrolled(window::Id, f32),
+    /// Un frame mientras se arrastra una pestaña en un extremo de la barra.
+    TabDragFrame(Instant),
     Detach(SessionId),
     CursorMoved(window::Id, Point),
     CursorLeft(window::Id),
@@ -430,6 +456,7 @@ impl Termita {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        self.sync_tab_scroll();
         self.sync_trees();
         task
     }
@@ -563,20 +590,51 @@ impl Termita {
                 }
             }
             Message::CloseTab(id) => return self.close_tab(id),
-            Message::TabPressed(window, id) => {
+            Message::TabPressed(window, id, position) => {
+                let grab = self
+                    .workspace
+                    .window(window)
+                    .and_then(|tabs| tabs.tabs().iter().position(|tab| *tab == id))
+                    .zip(self.tab_strip(window))
+                    .zip(self.windows.get(&window))
+                    .map_or(0.0, |((index, strip), state)| {
+                        let x = position.x - self.window_margin();
+                        strip.to_strip(x, state.tab_scroll) - strip.left(index)
+                    });
                 self.workspace.select_tab(id);
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.cursor = None;
                     state.cursor_left = false;
                 }
-                self.drag = Some(Drag { window, tab: id });
+                self.drag = Some(Drag {
+                    window,
+                    tab: id,
+                    origin: position,
+                    grab,
+                    moving: false,
+                    last_frame: None,
+                });
             }
+            Message::TabsScrolled(window, offset) => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.tab_scroll = offset;
+                }
+                // La pestaña arrastrada sigue bajo el puntero.
+                self.reorder_dragged();
+            }
+            Message::TabDragFrame(now) => self.scroll_while_dragging(now),
             Message::Detach(id) => return self.detach(id),
             Message::CursorMoved(window, position) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.cursor = Some(position);
                     state.cursor_left = false;
                 }
+                if let Some(drag) = &mut self.drag
+                    && drag.window == window
+                {
+                    drag.moving |= position.distance(drag.origin) >= TAB_DRAG_THRESHOLD;
+                }
+                self.reorder_dragged();
             }
             Message::CursorLeft(window) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -923,17 +981,36 @@ impl Termita {
         if settings_panel_open {
             edges.1 -= settings_panel::width(ui_text);
         }
-        let join = TerminalJoin::new(tabs.active_index(), has_sidebar, tab_size, edges, width);
+        let strip = tab_bar::tab_strip(tabs.tabs().len(), has_sidebar, tab_size, width);
+        let scroll = strip.clamp(state.map_or(0.0, |state| state.tab_scroll));
+        let dragged = self
+            .drag
+            .filter(|drag| drag.window == window)
+            .and_then(|drag| {
+                let index = tabs.tabs().iter().position(|id| *id == drag.tab)?;
+                Some((index, self.dragged_left(&drag)?))
+            });
+        let active = tabs.active_index();
+        let active_left = match dragged {
+            Some((index, left)) if index == active => left,
+            _ => strip.left(active),
+        };
+        let join = TerminalJoin::new(strip.visible(active_left, scroll), edges);
         let bar = tab_bar::view(
             window,
             labels,
-            tabs.active_index(),
+            active,
             BarState {
                 sidebar_open: has_sidebar.then_some(sidebar_open),
                 menu_open: app_menu_open,
                 maximized,
                 corner_radius: inner_radius,
                 join,
+                strip: StripState {
+                    geometry: strip,
+                    offset: scroll,
+                    dragged,
+                },
             },
             tab_size,
             &self.colors,
@@ -1179,6 +1256,13 @@ impl Termita {
             Subscription::none()
         };
 
+        // Solo mientras una pestaña arrastrada empuja un extremo de la barra.
+        let drag_frames = if self.drag_scroll_speed() != 0.0 {
+            window::frames().map(Message::TabDragFrame)
+        } else {
+            Subscription::none()
+        };
+
         let sessions = self.sessions.values().map(|tab| {
             Subscription::run_with(
                 SessionEvents {
@@ -1193,6 +1277,7 @@ impl Termita {
             [
                 input,
                 drag,
+                drag_frames,
                 window::close_events().map(Message::WindowClosed),
             ]
             .into_iter()
@@ -1490,6 +1575,92 @@ impl Termita {
                 .value(Setting::TabHeight, &self.config)
                 .max((self.ui_text_size() * 1.85).ceil()),
             text_size: self.ui_text_size(),
+        }
+    }
+
+    /// Sitio de las pestañas en la barra de una ventana.
+    fn tab_strip(&self, window: window::Id) -> Option<TabStrip> {
+        let count = self.workspace.window(window)?.tabs().len();
+        let width = self.windows.get(&window)?.size.width - self.window_margin() * 2.0;
+        let has_sidebar = !self.sidebar_tabs().is_empty();
+        Some(tab_bar::tab_strip(
+            count,
+            has_sidebar,
+            self.tab_size(),
+            width,
+        ))
+    }
+
+    /// Posición en la tira de la pestaña que se arrastra: la del puntero, sin
+    /// salirse de la parte visible. `None` si aún es un simple clic.
+    fn dragged_left(&self, drag: &Drag) -> Option<f32> {
+        let state = self.windows.get(&drag.window)?;
+        let cursor = state.cursor.filter(|_| drag.moving)?;
+        let strip = self.tab_strip(drag.window)?;
+        let offset = strip.clamp(state.tab_scroll);
+        let left = strip.to_strip(cursor.x - self.window_margin(), offset) - drag.grab;
+        Some(strip.clamp_dragged(left, offset))
+    }
+
+    /// Lleva la pestaña arrastrada al puesto sobre el que está.
+    fn reorder_dragged(&mut self) {
+        if let Some(drag) = self.drag
+            && let Some(left) = self.dragged_left(&drag)
+            && let Some(strip) = self.tab_strip(drag.window)
+        {
+            self.workspace.move_tab(drag.tab, strip.slot(left));
+        }
+    }
+
+    /// Velocidad a la que el arrastre en curso desplaza las pestañas.
+    fn drag_scroll_speed(&self) -> f32 {
+        let speed = || {
+            let drag = self.drag.filter(|drag| drag.moving)?;
+            let state = self.windows.get(&drag.window)?;
+            let strip = self.tab_strip(drag.window)?;
+            let x = state.cursor?.x - self.window_margin();
+            Some(strip.auto_scroll(x, strip.clamp(state.tab_scroll)))
+        };
+        speed().unwrap_or(0.0)
+    }
+
+    fn scroll_while_dragging(&mut self, now: Instant) {
+        let speed = self.drag_scroll_speed();
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        let last = drag.last_frame.replace(now);
+        // Tras una pausa, el primer frame solo pone el reloj en marcha.
+        let elapsed = last.map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+        let window = drag.window;
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.tab_scroll += speed * elapsed.min(MAX_FRAME_TIME);
+        }
+        self.sync_tab_scroll();
+        self.reorder_dragged();
+    }
+
+    /// Ajusta el desplazamiento de las pestañas tras cada mensaje: dentro de sus
+    /// límites y, si cambió la pestaña activa o el ancho, hasta mostrarla.
+    fn sync_tab_scroll(&mut self) {
+        let windows: Vec<window::Id> = self.windows.keys().copied().collect();
+        for window in windows {
+            let Some(strip) = self.tab_strip(window) else {
+                continue;
+            };
+            let Some(tabs) = self.workspace.window(window) else {
+                continue;
+            };
+            let index = tabs.active_index();
+            let shown = tabs.active().map(|id| (id, strip.available));
+            if let Some(state) = self.windows.get_mut(&window) {
+                state.tab_scroll = if state.tab_shown == shown {
+                    strip.clamp(state.tab_scroll)
+                } else {
+                    strip.reveal(index, state.tab_scroll)
+                };
+                state.tab_shown = shown;
+            }
         }
     }
 

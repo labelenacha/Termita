@@ -23,6 +23,7 @@ mod sidebar;
 mod store;
 mod store_panel;
 mod tab_bar;
+mod tab_strip;
 mod terminal_view;
 mod themes;
 mod window_frame;
