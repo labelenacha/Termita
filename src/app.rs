@@ -35,6 +35,7 @@ use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
 use crate::links::Link;
 use crate::motion::{self, Slot, TabMotion};
+use crate::panel_resize::{self, PanelDrag, PanelResize, PanelSide};
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::reveal::{Anchor, Inner, reveal};
@@ -183,6 +184,8 @@ struct WindowState {
     right_motion: Animation<bool>,
     /// Último panel derecho abierto: el que se ve mientras se cierra.
     right_panel: RightPanel,
+    /// Borde de un panel que se está arrastrando.
+    panel_drag: Option<PanelDrag>,
 }
 
 impl WindowState {
@@ -218,6 +221,7 @@ impl WindowState {
             sidebar_motion: motion::fade(false, animation),
             right_motion: motion::fade(false, animation),
             right_panel: RightPanel::Plugins,
+            panel_drag: None,
         }
     }
 
@@ -359,6 +363,8 @@ pub enum Message {
     Frame(window::Id, FrameAction),
     /// Si la ventana quedó maximizada tras cambiar de tamaño.
     WindowMaximized(window::Id, bool),
+    /// Arrastre o doble clic en el borde de un panel lateral.
+    PanelResize(window::Id, PanelResize),
     /// Abre o cierra el panel lateral de una ventana.
     ToggleSidebar(window::Id),
     /// Cambia la pestaña del panel lateral (carpetas, historial).
@@ -748,6 +754,7 @@ impl Termita {
                 return window::is_maximized(window)
                     .map(move |maximized| Message::WindowMaximized(window, maximized));
             }
+            Message::PanelResize(window, resize) => self.resize_panel(window, resize),
             Message::WindowMaximized(window, maximized) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.maximized = maximized;
@@ -1070,24 +1077,27 @@ impl Termita {
         // Bordes del terminal entre los paneles abiertos.
         let width = state.map_or(0.0, |state| state.size.width) - margin * 2.0;
         // Lo que asoma cada panel: todo, nada o una parte mientras se desliza.
-        let sidebar_width = self.config.sidebar.width;
+        let sidebar_width = state.map_or(0.0, |state| self.panel_width(state, PanelSide::Left));
         let sidebar_visible = state.filter(|_| has_sidebar).map_or(0.0, |state| {
             motion::visible(sidebar_width, motion::progress(&state.sidebar_motion, now))
         });
         let right_open = state.is_some_and(|state| state.open_panel().is_some());
-        let right_width = match state.map(|state| state.right_panel) {
-            Some(RightPanel::Settings) => settings_panel::width(ui_text),
-            _ => plugin_panel::width(ui_text),
-        };
+        let right_width = state.map_or(0.0, |state| self.panel_width(state, PanelSide::Right));
         let right_visible = state.map_or(0.0, |state| {
             motion::visible(right_width, motion::progress(&state.right_motion, now))
         });
         let edges = (sidebar_visible, width - right_visible);
         // El terminal toma desde el principio el tamaño que tendrá al final:
-        // la shell recibe un solo cambio de tamaño, no uno por frame.
-        let settled = |open: bool, width: f32| if open { width } else { 0.0 };
-        let pending = (sidebar_visible - settled(sidebar_open, sidebar_width))
-            + (right_visible - settled(right_open, right_width));
+        // la shell recibe un solo cambio de tamaño, no uno por frame. Al
+        // arrastrar el borde de un panel, conserva el suyo hasta soltarlo.
+        let panel_drag = state.and_then(|state| state.panel_drag);
+        let settled = |side: PanelSide, open: bool, width: f32| match panel_drag {
+            _ if !open => 0.0,
+            Some(drag) if drag.side == side => drag.start,
+            _ => width,
+        };
+        let pending = (sidebar_visible - settled(PanelSide::Left, sidebar_open, sidebar_width))
+            + (right_visible - settled(PanelSide::Right, right_open, right_width));
         let strip = tab_bar::tab_strip(
             labels.iter().map(|tab| tab.width(tab_size)).collect(),
             has_sidebar,
@@ -1309,7 +1319,16 @@ impl Termita {
             )));
         }
 
-        let body = stack![body, tab_bar::panel_fillets(join, &self.colors)]
+        // Los bordes se pueden arrastrar con el panel abierto y quieto.
+        let handle = |open: bool, visible: f32, width: f32| {
+            (open && visible > 0.0 && visible == width).then_some(width)
+        };
+        let handles = panel_resize::handles(
+            window,
+            handle(sidebar_open, sidebar_visible, sidebar_width),
+            handle(right_open, right_visible, right_width),
+        );
+        let body = stack![body, tab_bar::panel_fillets(join, &self.colors), handles]
             .width(Fill)
             .height(Fill);
 
@@ -1652,6 +1671,73 @@ impl Termita {
             state.sidebar_tab
         } else {
             tabs.first().copied().unwrap_or(state.sidebar_tab)
+        }
+    }
+
+    /// Ancho de un panel lateral en una ventana: el del arrastre en curso, el
+    /// guardado o el de fábrica, sin dejar al terminal sin sitio.
+    fn panel_width(&self, state: &WindowState, side: PanelSide) -> f32 {
+        if let Some(drag) = state.panel_drag.filter(|drag| drag.side == side) {
+            return drag.width;
+        }
+        let width =
+            self.settings
+                .panel_width(side)
+                .unwrap_or_else(|| match (side, state.right_panel) {
+                    (PanelSide::Left, _) => self.config.sidebar.width,
+                    (_, RightPanel::Plugins) => plugin_panel::width(self.ui_text_size()),
+                    (_, RightPanel::Settings) => settings_panel::width(self.ui_text_size()),
+                });
+        let available = state.size.width - self.window_margin() * 2.0;
+        panel_resize::fit(width, available, side.min_width())
+    }
+
+    /// Atiende al borde de un panel. El ancho se aplica a las demás ventanas y
+    /// se guarda al soltar.
+    fn resize_panel(&mut self, window: window::Id, resize: PanelResize) {
+        let has_sidebar = !self.sidebar_tabs().is_empty();
+        let Some(state) = self.windows.get(&window) else {
+            return;
+        };
+        let (drag, saved) = match resize {
+            PanelResize::Start(side) => {
+                let width = self.panel_width(state, side);
+                let drag = PanelDrag {
+                    side,
+                    start: width,
+                    width,
+                };
+                (Some(drag), None)
+            }
+            PanelResize::To(side, width) => {
+                let Some(drag) = state.panel_drag.filter(|drag| drag.side == side) else {
+                    return;
+                };
+                let other = match side {
+                    PanelSide::Left if state.open_panel().is_some() => {
+                        self.panel_width(state, PanelSide::Right)
+                    }
+                    PanelSide::Right if has_sidebar && state.sidebar_open => {
+                        self.panel_width(state, PanelSide::Left)
+                    }
+                    _ => 0.0,
+                };
+                let available = state.size.width - self.window_margin() * 2.0 - other;
+                let width = panel_resize::drag_width(side, width, available);
+                (Some(PanelDrag { width, ..drag }), None)
+            }
+            PanelResize::End => {
+                let changed = state.panel_drag.filter(|drag| drag.width != drag.start);
+                (None, changed.map(|drag| (drag.side, Some(drag.width))))
+            }
+            PanelResize::Reset(side) => (None, Some((side, None))),
+        };
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.panel_drag = drag;
+        }
+        if let Some((side, width)) = saved {
+            self.settings.set_panel_width(side, width);
+            self.save_settings();
         }
     }
 

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::keybindings::{Action, KeyCombo, Keymap};
+use crate::panel_resize::PanelSide;
 
 /// Ajustes numéricos del menú.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +193,9 @@ pub struct Settings {
     power_life: Option<f32>,
     power_size: Option<f32>,
     power_force: Option<f32>,
+    /// Anchos de los paneles laterales, cambiados arrastrando su borde.
+    sidebar_width: Option<f32>,
+    right_panel_width: Option<f32>,
     /// Atajos cambiados: identificador de acción → combinación (`""`: ninguna).
     /// Se conservan también los identificadores desconocidos.
     keybindings: BTreeMap<String, String>,
@@ -275,6 +279,24 @@ impl Settings {
     /// ¿Se cambió el desenfoque desde el menú?
     pub fn is_blur_changed(&self) -> bool {
         self.blur.is_some()
+    }
+
+    /// Ancho de un panel lateral, si se cambió arrastrando su borde.
+    pub fn panel_width(&self, side: PanelSide) -> Option<f32> {
+        match side {
+            PanelSide::Left => self.sidebar_width,
+            PanelSide::Right => self.right_panel_width,
+        }
+        .filter(|width| width.is_finite())
+        .map(|width| width.max(side.min_width()))
+    }
+
+    /// Cambia el ancho de un panel lateral; `None` vuelve al de fábrica.
+    pub fn set_panel_width(&mut self, side: PanelSide, width: Option<f32>) {
+        match side {
+            PanelSide::Left => self.sidebar_width = width,
+            PanelSide::Right => self.right_panel_width = width,
+        }
     }
 
     /// Atajos efectivos: fábrica ← `config.toml` ← menú.
@@ -455,6 +477,24 @@ mod tests {
         settings.set_blur(false, &config);
         settings.reset_blur();
         assert!(settings.blur(&config));
+    }
+
+    #[test]
+    fn el_ancho_de_cada_panel_se_guarda_aparte() {
+        let mut settings = Settings::default();
+        settings.set_panel_width(PanelSide::Left, Some(340.0));
+        let back = Settings::from_toml(&settings.to_toml().unwrap()).unwrap();
+        assert_eq!(back.panel_width(PanelSide::Left), Some(340.0));
+        assert_eq!(back.panel_width(PanelSide::Right), None);
+        settings.set_panel_width(PanelSide::Left, None);
+        assert_eq!(settings, Settings::default());
+
+        let broken = Settings::from_toml("sidebar_width = nan\nright_panel_width = 1.0").unwrap();
+        assert_eq!(broken.panel_width(PanelSide::Left), None);
+        assert_eq!(
+            broken.panel_width(PanelSide::Right),
+            Some(PanelSide::Right.min_width())
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod input;
 mod keybindings;
 mod links;
 mod motion;
+mod panel_resize;
 mod plugin_panel;
 mod plugins;
 mod power_type;
