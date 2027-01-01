@@ -1,6 +1,6 @@
 # Barra y paneles translúcidos — diseño corto
 
-Estado: pendiente de aprobación. Sin implementar ni probado con un prototipo.
+Estado: aprobado el 2027-01-01. Sin implementar ni probado con un prototipo.
 
 ## Intención
 Que Termita tenga el aspecto medio acrílico de Dolphin (Kvantum, WhiteSurDark) sin perder legibilidad en el terminal: se ve el escritorio, desenfocado, a través de la barra y los paneles.
