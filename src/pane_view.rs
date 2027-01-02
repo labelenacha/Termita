@@ -6,8 +6,13 @@
 //! del terminal: dar el foco con un clic, arrastrar la cabecera, la rueda sobre
 //! un panel sin foco y los huecos entre paneles.
 //!
+//! Un panel nuevo aparece con el efecto elegido (`pane_motion.rs`) y los demás le
+//! dejan sitio: [`Panes::track`] compara lo que hay con lo que había.
+//!
 //! Mientras se arrastra un hueco, los terminales conservan su tamaño y se
 //! recortan: la shell recibe un solo cambio, al soltar.
+
+use std::time::{Duration, Instant};
 
 use iced::advanced::mouse::{Click, click};
 use iced::advanced::renderer::{self, Quad};
@@ -18,16 +23,18 @@ use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Program, Stroke}
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, container, row, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Event, Fill, Length, Point, Rectangle, Renderer,
-    Size, Theme, Vector, window,
+    Alignment, Background, Border, Color, Element, Event, Fill, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, Vector, window,
 };
 
 use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
+use crate::pane_motion::{CardFrame, PaneEffect, settle};
 use crate::panes::{Axis, Divider, GAP, PaneLayout, Side};
 use crate::session::SessionId;
 use crate::sidebar::BASE_TEXT_SIZE;
 use crate::terminal_view::color;
+use crate::workspace::TabId;
 
 const RADIUS: f32 = 10.0;
 const BORDER: f32 = 1.0;
@@ -85,16 +92,33 @@ pub fn body_size(card: Size, text_size: f32) -> Size {
     body(Rectangle::with_size(card), header_height(text_size)).size()
 }
 
+/// Aspecto de los paneles y efecto con el que aparecen.
+pub struct PaneStyle<'a> {
+    pub scheme: &'a ColorScheme,
+    pub text_size: f32,
+    /// Hueco alrededor de todos los paneles.
+    pub inset: Padding,
+    pub effect: PaneEffect,
+    pub duration: Duration,
+    /// Intensidad del efecto (1 = 100 %).
+    pub strength: f32,
+    /// Al cambiar, el panel con foco repite el efecto.
+    pub preview: u64,
+}
+
 /// `panes` son los de `layout.rects`, en el mismo orden. `drop` es la zona en la
 /// que caería lo que se arrastra.
 pub fn view<'a>(
     window: window::Id,
+    tab: Option<TabId>,
     layout: &'a PaneLayout<SessionId>,
     panes: Vec<PaneContent<'a>>,
     drop: Option<(SessionId, Side)>,
-    scheme: &ColorScheme,
-    text_size: f32,
+    style: PaneStyle<'_>,
 ) -> Element<'a, Message> {
+    let PaneStyle {
+        scheme, text_size, ..
+    } = style;
     let mut ids = Vec::new();
     let mut children = Vec::new();
     for pane in panes {
@@ -116,6 +140,12 @@ pub fn view<'a>(
     }
     Element::new(Panes {
         window,
+        tab,
+        inset: style.inset,
+        effect: style.effect,
+        duration: style.duration,
+        strength: style.strength,
+        preview: style.preview,
         layout,
         ids,
         children,
@@ -285,6 +315,12 @@ impl<M> Program<M> for HeaderIcon {
 
 struct Panes<'a> {
     window: window::Id,
+    tab: Option<TabId>,
+    inset: Padding,
+    effect: PaneEffect,
+    duration: Duration,
+    strength: f32,
+    preview: u64,
     layout: &'a PaneLayout<SessionId>,
     ids: Vec<SessionId>,
     /// Cabecera y terminal de cada panel, seguidos.
@@ -307,6 +343,60 @@ struct PanesState {
     cursor: Option<Point>,
     /// Tamaño de cada terminal antes de empezar a arrastrar.
     sizes: Vec<(SessionId, Size)>,
+    /// Lo último que se colocó, para saber qué ha cambiado.
+    seen: Option<Seen>,
+    motion: Option<Motion>,
+    /// Tarjeta de cada panel en este frame, respecto a la esquina del widget.
+    frames: Vec<CardFrame>,
+}
+
+struct Seen {
+    tab: Option<TabId>,
+    size: Size,
+    preview: u64,
+    /// Todos los paneles de la pestaña, también los que tapa uno maximizado.
+    panes: Vec<SessionId>,
+    cards: Vec<(SessionId, Rectangle)>,
+}
+
+/// Paneles que se están colocando.
+struct Motion {
+    start: Instant,
+    /// De dónde sale cada panel que ya estaba a la vista.
+    from: Vec<(SessionId, Rectangle)>,
+    /// Paneles nuevos y el lado del vecino en el que aparecen.
+    new: Vec<(SessionId, Side)>,
+}
+
+/// Lleva los bordes a píxeles enteros.
+fn round(rect: Rectangle) -> Rectangle {
+    let (x, y) = (rect.x.round(), rect.y.round());
+    Rectangle {
+        x,
+        y,
+        width: (rect.x + rect.width).round() - x,
+        height: (rect.y + rect.height).round() - y,
+    }
+}
+
+/// Lado de un panel en el que ha aparecido otro dentro de su antiguo sitio.
+fn side_of(new: Rectangle, cards: &[(SessionId, Rectangle)]) -> Side {
+    let center = new.center();
+    let Some((_, old)) = cards.iter().find(|(_, card)| card.contains(center)) else {
+        return Side::Right;
+    };
+    let offset = center - old.center();
+    if offset.x.abs() >= offset.y.abs() {
+        if offset.x < 0.0 {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    } else if offset.y < 0.0 {
+        Side::Up
+    } else {
+        Side::Down
+    }
 }
 
 impl Panes<'_> {
@@ -314,7 +404,85 @@ impl Panes<'_> {
         shell.publish(Message::Pane(self.window, action));
     }
 
+    /// Parte del widget que ocupan los paneles.
+    fn area(&self, bounds: Rectangle) -> Rectangle {
+        bounds.shrink(self.inset)
+    }
+
+    /// Compara los paneles con los de la última vez y pone en marcha el efecto si
+    /// han cambiado en la misma pestaña y sin que lo hiciera la ventana.
+    fn track(&self, state: &mut PanesState, size: Size, cards: &[(SessionId, Rectangle)]) {
+        let now = Instant::now();
+        let animated =
+            self.effect != PaneEffect::None && !self.layout.is_single() && state.dragging.is_none();
+        match state.seen.take() {
+            Some(seen) if animated && seen.tab == self.tab && seen.size == size => {
+                let preview = seen.preview != self.preview;
+                if preview || seen.cards != cards {
+                    // Un cambio a medias de otro continúa desde donde se ve.
+                    let shown = |index: usize| state.frames.get(index).map(|frame| frame.rect);
+                    let from = seen
+                        .cards
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (id, card))| (*id, shown(index).unwrap_or(*card)))
+                        .collect();
+                    let is_new = |id: SessionId| {
+                        !seen.panes.contains(&id) || (preview && id == self.layout.focus())
+                    };
+                    let new = cards
+                        .iter()
+                        .filter(|(id, _)| is_new(*id))
+                        .map(|(id, card)| (*id, side_of(*card, &seen.cards)))
+                        .collect();
+                    state.motion = Some(Motion {
+                        start: now,
+                        from,
+                        new,
+                    });
+                }
+            }
+            _ => state.motion = None,
+        }
+        state.seen = Some(Seen {
+            tab: self.tab,
+            size,
+            preview: self.preview,
+            panes: self.layout.panes(),
+            cards: cards.to_vec(),
+        });
+
+        let progress = state.motion.as_ref().map_or(1.0, |motion| {
+            let elapsed = now.saturating_duration_since(motion.start).as_secs_f32();
+            elapsed / self.duration.as_secs_f32().max(0.001)
+        });
+        if progress >= 1.0 {
+            state.motion = None;
+        }
+        state.frames = cards
+            .iter()
+            .map(|(id, card)| {
+                let Some(motion) = &state.motion else {
+                    return CardFrame::still(*card);
+                };
+                // A medio píxel, los bordes tiemblan y dejan restos.
+                let snap = |frame: CardFrame| CardFrame {
+                    rect: round(frame.rect),
+                    ..frame
+                };
+                if let Some((_, side)) = motion.new.iter().find(|(new, _)| new == id) {
+                    return snap(self.effect.appear(*card, *side, self.strength, progress));
+                }
+                let from = motion.from.iter().find(|(old, _)| old == id);
+                snap(CardFrame::still(
+                    from.map_or(*card, |(_, from)| settle(*from, *card, progress)),
+                ))
+            })
+            .collect();
+    }
+
     fn divider_at(&self, bounds: Rectangle, point: Point) -> Option<Divider> {
+        let bounds = self.area(bounds);
         let point = point - Vector::new(bounds.x, bounds.y);
         self.layout
             .dividers(bounds.size())
@@ -324,6 +492,7 @@ impl Panes<'_> {
 
     /// Panel y su tarjeta, en coordenadas de la ventana.
     fn cards(&self, bounds: Rectangle) -> Vec<(SessionId, Rectangle)> {
+        let bounds = self.area(bounds);
         let offset = Vector::new(bounds.x, bounds.y);
         self.layout
             .rects(bounds.size())
@@ -339,6 +508,28 @@ impl Panes<'_> {
         } else {
             body(card, self.header_height)
         }
+    }
+}
+
+/// Rectángulo de un color por encima de lo ya dibujado, recortado a `clip`.
+fn cover(
+    renderer: &mut Renderer,
+    clip: Option<Rectangle>,
+    bounds: Rectangle,
+    radius: f32,
+    fill: Color,
+) {
+    if let Some(clip) = clip {
+        renderer.with_layer(clip, |renderer| {
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    border: iced::border::rounded(radius),
+                    ..Quad::default()
+                },
+                fill,
+            );
+        });
     }
 }
 
@@ -372,6 +563,7 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
         let size = limits.max();
         let cards = self.cards(Rectangle::with_size(size));
         let state = tree.state.downcast_mut::<PanesState>();
+        self.track(state, size, &cards);
         let bodies: Vec<Rectangle> = cards.iter().map(|(_, card)| self.body(*card)).collect();
         if state.dragging.is_none() {
             state.sizes = self
@@ -389,7 +581,14 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
             let held = state.sizes.iter().find(|(held, _)| held == id);
             let body_size = held.map_or(body.size(), |(_, size)| *size);
             let header_size = Size::new(card.width, self.header_height);
-            let places = [(card.position(), header_size), (body.position(), body_size)];
+            // Cada panel se coloca con su tamaño final, en la tarjeta tal como
+            // está en este frame.
+            let shown = state.frames.get(index).map_or(*card, |frame| frame.rect);
+            let moved = shown.position() - card.position();
+            let places = [
+                (card.position() + moved, header_size),
+                (body.position() + moved, body_size),
+            ];
             for (slot, (child, (position, size))) in pair.iter_mut().zip(places).enumerate() {
                 let node = child.as_widget_mut().layout(
                     &mut tree.children[index * 2 + slot],
@@ -413,82 +612,104 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<PanesState>();
-        let cards = self.cards(layout.bounds());
-        let single = self.layout.is_single();
+        let bounds = layout.bounds();
+        let cards = self.cards(bounds);
         let layouts: Vec<Layout<'_>> = layout.children().collect();
-        for (index, (id, card)) in cards.iter().enumerate() {
-            if !single {
-                let focused = *id == self.layout.focus();
-                renderer.fill_quad(
-                    Quad {
-                        bounds: *card,
-                        border: Border {
-                            color: if focused { self.accent } else { self.border },
-                            width: BORDER,
-                            radius: RADIUS.into(),
-                        },
-                        ..Quad::default()
-                    },
-                    self.background,
+        let child = |renderer: &mut Renderer, slot: usize, viewport: &Rectangle| {
+            if let (Some(child), Some(layout)) = (self.children.get(slot), layouts.get(slot)) {
+                child.as_widget().draw(
+                    &tree.children[slot],
+                    renderer,
+                    theme,
+                    style,
+                    *layout,
+                    cursor,
+                    viewport,
                 );
-            }
-            let child = |renderer: &mut Renderer, slot: usize, viewport: &Rectangle| {
-                let slot = index * 2 + slot;
-                if let (Some(child), Some(layout)) = (self.children.get(slot), layouts.get(slot)) {
-                    child.as_widget().draw(
-                        &tree.children[slot],
-                        renderer,
-                        theme,
-                        style,
-                        *layout,
-                        cursor,
-                        viewport,
-                    );
-                }
-            };
-            if single {
-                child(renderer, 1, viewport);
-                continue;
-            }
-            child(renderer, 0, viewport);
-            let Some(clip) = self.body(*card).intersection(viewport) else {
-                continue;
-            };
-            if state.dragging.is_some() {
-                renderer.with_layer(clip, |renderer| child(renderer, 1, &clip));
-            } else {
-                child(renderer, 1, &clip);
-            }
-        }
-
-        let mut cover = |bounds: Rectangle, radius: f32, fill: Color| {
-            if let Some(clip) = bounds.intersection(viewport) {
-                renderer.with_layer(clip, |renderer| {
-                    renderer.fill_quad(
-                        Quad {
-                            bounds,
-                            border: iced::border::rounded(radius),
-                            ..Quad::default()
-                        },
-                        fill,
-                    );
-                });
             }
         };
-        for (id, card) in &cards {
-            if !single && *id != self.layout.focus() {
-                cover(
-                    card.shrink(BORDER),
-                    RADIUS - BORDER,
-                    self.background.scale_alpha(DIM),
-                );
+        let single = self.layout.is_single();
+        if single {
+            child(renderer, 1, viewport);
+        } else {
+            let is_new = |id: SessionId| {
+                let motion = state.motion.as_ref();
+                motion.is_some_and(|motion| motion.new.iter().any(|(new, _)| *new == id))
+            };
+            let offset = Vector::new(bounds.x, bounds.y);
+            let moving = state.motion.is_some();
+            let mut order: Vec<usize> = (0..cards.len().min(state.frames.len())).collect();
+            // Mientras se mueven se pueden pisar: encima, el nuevo y el del foco.
+            order.sort_by_key(|index| {
+                let id = cards[*index].0;
+                (is_new(id), id == self.layout.focus())
+            });
+            for index in order {
+                let id = cards[index].0;
+                let focused = id == self.layout.focus();
+                let frame = state.frames[index];
+                let card = frame.rect + offset;
+                let window = if is_new(id) && self.effect.comes_from_outside() {
+                    bounds.intersection(viewport)
+                } else {
+                    Some(*viewport)
+                };
+                let Some(window) = window else {
+                    continue;
+                };
+                let border = if focused { self.accent } else { self.border };
+                let quad = Quad {
+                    bounds: card,
+                    border: Border {
+                        color: border.scale_alpha(frame.alpha),
+                        width: BORDER,
+                        radius: RADIUS.into(),
+                    },
+                    ..Quad::default()
+                };
+                let fill = self.background.scale_alpha(frame.alpha);
+                if !moving {
+                    renderer.fill_quad(quad, fill);
+                } else if let Some(clip) = card.expand(1.0).intersection(&window) {
+                    // En su propia capa, para tapar a los que tiene debajo.
+                    renderer.with_layer(clip, |renderer| renderer.fill_quad(quad, fill));
+                }
+                let inside = card.shrink(BORDER);
+                let clip = inside.intersection(&window);
+                let body = self.body(card).intersection(&window);
+                if frame.content > 0.0 {
+                    if moving || state.dragging.is_some() {
+                        // El contenido tiene su tamaño final y se recorta.
+                        for (slot, clip) in [(0, clip), (1, body)] {
+                            if let Some(clip) = clip {
+                                renderer.with_layer(clip, |renderer| {
+                                    child(renderer, index * 2 + slot, &clip);
+                                });
+                            }
+                        }
+                    } else {
+                        child(renderer, index * 2, &window);
+                        if let Some(body) = body {
+                            child(renderer, index * 2 + 1, &body);
+                        }
+                    }
+                    if frame.content < 1.0 {
+                        let veil = self.background.scale_alpha(1.0 - frame.content);
+                        cover(renderer, clip, inside, RADIUS - BORDER, veil);
+                    }
+                }
+                if !focused {
+                    let dim = self.background.scale_alpha(DIM * frame.alpha);
+                    cover(renderer, clip, inside, RADIUS - BORDER, dim);
+                }
             }
         }
         if let Some((target, side)) = self.drop
             && let Some((_, card)) = cards.iter().find(|(id, _)| *id == target)
         {
-            let area = if single { card.shrink(GAP) } else { *card };
-            cover(side.half(area), RADIUS, self.accent.scale_alpha(DROP));
+            let area = side.half(if single { card.shrink(GAP) } else { *card });
+            let fill = self.accent.scale_alpha(DROP);
+            cover(renderer, area.intersection(viewport), area, RADIUS, fill);
         }
     }
 
@@ -523,7 +744,14 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let area = self.area(bounds);
         let state = tree.state.downcast_mut::<PanesState>();
+        if let Event::Window(window::Event::RedrawRequested(_)) = event
+            && state.motion.is_some()
+        {
+            shell.invalidate_layout();
+            shell.request_redraw();
+        }
         let pressed = matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -547,7 +775,7 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
             if click.kind() == click::Kind::Double {
                 self.publish(shell, PaneAction::Balance);
             } else {
-                let center = divider.bounds.center() + Vector::new(bounds.x, bounds.y);
+                let center = divider.bounds.center() + Vector::new(area.x, area.y);
                 state.dragging = Some((divider.index, point - center));
             }
             return;
@@ -555,8 +783,8 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
         if let Some((index, grab)) = state.dragging {
             match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    let point = *position - grab - Vector::new(bounds.x, bounds.y);
-                    let dividers = self.layout.dividers(bounds.size());
+                    let point = *position - grab - Vector::new(area.x, area.y);
+                    let dividers = self.layout.dividers(area.size());
                     if let Some(divider) = dividers.iter().find(|d| d.index == index) {
                         let ratio = divider.ratio_at(point);
                         self.publish(shell, PaneAction::Ratio(index, ratio));
@@ -631,7 +859,7 @@ impl Widget<Message, Theme, Renderer> for Panes<'_> {
         let divider = match state.dragging {
             Some((index, _)) => self
                 .layout
-                .dividers(bounds.size())
+                .dividers(self.area(bounds).size())
                 .into_iter()
                 .find(|divider| divider.index == index),
             None => cursor

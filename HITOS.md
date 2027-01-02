@@ -41,6 +41,8 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Cambiar el foco entre paneles, redimensionarlos y cerrarlos.
 - Un panel solo referencia un `SessionId` (como las pestañas en el Hito 2); el árbol del panel lateral sigue al panel con foco.
 - Aspecto inspirado en Rex: tarjetas redondeadas con cabecera (título, dividir, maximizar, cerrar), borde en el panel con foco y los demás atenuados. Con un solo panel la pestaña se ve como siempre.
+- Los paneles son islas: entre ellos se ve el fondo translúcido de la ventana, como en el margen.
+- Efecto al abrir un panel (rebote, elástico, gelatina, caída, deslizamiento, zoom, desvanecimiento o ninguno), con duración e intensidad, en Configuración → Apariencia (`[panes]`).
 - Arrastrar una pestaña sobre el terminal la añade como panel, también en otra ventana; la cabecera de un panel se arrastra para recolocarlo, hacerlo pestaña o sacarlo.
 - Pendiente para otro momento: paneles flotantes y recordar la disposición entre arranques.
 

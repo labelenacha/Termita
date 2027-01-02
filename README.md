@@ -28,7 +28,7 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 
 - **Pestañas y ventanas.** Cada pestaña tiene su propia sesión y se puede sacar a otra ventana sin reiniciar la shell.
 - **Bloques de comandos.** Cada orden se agrupa con su salida y muestra su resultado y duración. Puedes saltar entre bloques y copiar la salida de uno.
-- **Paneles.** Divide una pestaña en varios terminales, a mano o soltando otra pestaña encima. Cada panel tiene su sesión y se puede recolocar, maximizar o volver a sacar.
+- **Paneles.** Divide una pestaña en varios terminales, a mano o soltando otra pestaña encima. Cada panel tiene su sesión y se puede recolocar, maximizar o volver a sacar. Se ven como islas sobre el fondo translúcido y aparecen con el efecto que elijas: rebote, elástico, gelatina, caída…
 - **Panel de carpetas.** Un árbol de archivos que sigue el directorio de la pestaña activa y respeta `.gitignore`.
 - **Historial de comandos.** Fecha, hora y resultado de cada orden, compartido entre ventanas, conservado entre sesiones y exportable.
 - **Temas, fuentes y estilos.** Se cambian con un clic, sin reiniciar; también puedes crear los tuyos en TOML.
@@ -279,6 +279,11 @@ count = 10.0                 # partículas por tecla (1–40)
 life = 600.0                 # ms que vive cada partícula (100–2000)
 size = 3.0                   # tamaño de cada partícula en px (1–8)
 force = 100.0                # fuerza de la explosión en % (10–300)
+
+[panes]                      # efecto al abrir un panel en una pestaña
+effect = "bounce"            # bounce, elastic, jelly, drop, slide, zoom, fade o none
+duration = 650.0             # ms que dura (100–2000)
+strength = 100.0             # intensidad de los rebotes en % (10–250)
 
 [keybindings]                # "" o "none" dejan la acción sin atajo
 new_tab = "ctrl+shift+t"
