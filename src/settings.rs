@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::keybindings::{Action, KeyCombo, Keymap};
+use crate::pane_motion::PaneEffect;
 use crate::panel_resize::PanelSide;
 
 /// Ajustes numéricos del menú.
@@ -55,10 +56,14 @@ pub enum Setting {
     PowerSize,
     /// Fuerza de la explosión.
     PowerForce,
+    /// Lo que dura el efecto de un panel nuevo.
+    PaneDuration,
+    /// Intensidad de sus rebotes.
+    PaneStrength,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 14] = [
+    pub const ALL: [Setting; 16] = [
         Setting::FontSize,
         Setting::UiFontSize,
         Setting::Padding,
@@ -73,7 +78,12 @@ impl Setting {
         Setting::PowerLife,
         Setting::PowerSize,
         Setting::PowerForce,
+        Setting::PaneDuration,
+        Setting::PaneStrength,
     ];
+
+    /// Ajustes del efecto de los paneles: van en su propia sección.
+    pub const PANES: [Setting; 2] = [Setting::PaneDuration, Setting::PaneStrength];
 
     /// Ajustes del plugin «Estela del cursor»: solo se muestran con él activo.
     pub const TRAIL: [Setting; 4] = [
@@ -107,6 +117,8 @@ impl Setting {
             Setting::PowerLife => "Tiempo de vida",
             Setting::PowerSize => "Tamaño",
             Setting::PowerForce => "Fuerza",
+            Setting::PaneDuration => "Duración",
+            Setting::PaneStrength => "Intensidad",
         }
     }
 
@@ -119,10 +131,13 @@ impl Setting {
             | Setting::TabWidth
             | Setting::TabHeight
             | Setting::PowerSize => "px",
-            Setting::TrailDuration | Setting::PowerLife => "ms",
+            Setting::TrailDuration | Setting::PowerLife | Setting::PaneDuration => "ms",
             Setting::PowerCount => "partículas",
             Setting::TrailThreshold | Setting::TrailLength => "celdas",
-            Setting::Opacity | Setting::TrailOpacity | Setting::PowerForce => "%",
+            Setting::Opacity
+            | Setting::TrailOpacity
+            | Setting::PowerForce
+            | Setting::PaneStrength => "%",
         }
     }
 
@@ -143,6 +158,8 @@ impl Setting {
             Setting::PowerLife => (100.0, 2000.0, 50.0),
             Setting::PowerSize => (1.0, 8.0, 1.0),
             Setting::PowerForce => (10.0, 300.0, 10.0),
+            Setting::PaneDuration => (100.0, 2000.0, 50.0),
+            Setting::PaneStrength => (10.0, 250.0, 10.0),
         }
     }
 
@@ -163,6 +180,8 @@ impl Setting {
             Setting::PowerLife => config.power_type.life,
             Setting::PowerSize => config.power_type.size,
             Setting::PowerForce => config.power_type.force,
+            Setting::PaneDuration => config.panes.duration,
+            Setting::PaneStrength => config.panes.strength,
         }
     }
 
@@ -193,6 +212,9 @@ pub struct Settings {
     power_life: Option<f32>,
     power_size: Option<f32>,
     power_force: Option<f32>,
+    pane_effect: Option<PaneEffect>,
+    pane_duration: Option<f32>,
+    pane_strength: Option<f32>,
     /// Anchos de los paneles laterales, cambiados arrastrando su borde.
     sidebar_width: Option<f32>,
     right_panel_width: Option<f32>,
@@ -218,6 +240,8 @@ impl Settings {
             Setting::PowerLife => &mut self.power_life,
             Setting::PowerSize => &mut self.power_size,
             Setting::PowerForce => &mut self.power_force,
+            Setting::PaneDuration => &mut self.pane_duration,
+            Setting::PaneStrength => &mut self.pane_strength,
         }
     }
 
@@ -237,6 +261,8 @@ impl Settings {
             Setting::PowerLife => self.power_life,
             Setting::PowerSize => self.power_size,
             Setting::PowerForce => self.power_force,
+            Setting::PaneDuration => self.pane_duration,
+            Setting::PaneStrength => self.pane_strength,
         }
     }
 
@@ -279,6 +305,20 @@ impl Settings {
     /// ¿Se cambió el desenfoque desde el menú?
     pub fn is_blur_changed(&self) -> bool {
         self.blur.is_some()
+    }
+
+    /// Efecto con el que aparece un panel nuevo.
+    pub fn pane_effect(&self, config: &Config) -> PaneEffect {
+        self.pane_effect.unwrap_or(config.panes.effect)
+    }
+
+    /// Cambia el efecto; `None` vuelve al de `config.toml`.
+    pub fn set_pane_effect(&mut self, effect: Option<PaneEffect>, config: &Config) {
+        self.pane_effect = effect.filter(|effect| *effect != config.panes.effect);
+    }
+
+    pub fn is_pane_effect_changed(&self) -> bool {
+        self.pane_effect.is_some()
     }
 
     /// Ancho de un panel lateral, si se cambió arrastrando su borde.
@@ -402,6 +442,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_efecto_de_los_paneles_se_guarda_si_cambia() {
+        let config = Config::default();
+        let mut settings = Settings::default();
+        assert_eq!(settings.pane_effect(&config), PaneEffect::Bounce);
+        settings.set_pane_effect(Some(PaneEffect::Drop), &config);
+        let text = toml::to_string(&settings).unwrap();
+        let read = Settings::from_toml(&text).unwrap();
+        assert_eq!(read.pane_effect(&config), PaneEffect::Drop);
+        settings.set_pane_effect(Some(PaneEffect::Bounce), &config);
+        assert!(!settings.is_pane_effect_changed());
+    }
 
     fn combo(text: &str) -> KeyCombo {
         KeyCombo::parse(text).unwrap()

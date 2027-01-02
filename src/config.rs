@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, de};
 
+use crate::pane_motion::PaneEffect;
+
 /// Configuración completa de la aplicación.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -28,6 +30,8 @@ pub struct Config {
     pub cursor_trail: CursorTrailConfig,
     /// Partículas al escribir (plugin «Power type»).
     pub power_type: PowerTypeConfig,
+    /// Cómo aparecen los paneles de una pestaña.
+    pub panes: PanesConfig,
     /// Atajos de teclado: identificador de acción → combinación
     /// (`"ctrl+shift+t"`; `""` o `"none"` la dejan sin atajo).
     pub keybindings: BTreeMap<String, String>,
@@ -61,6 +65,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             cursor_trail: CursorTrailConfig::default(),
             power_type: PowerTypeConfig::default(),
+            panes: PanesConfig::default(),
             keybindings: BTreeMap::new(),
             scrollback: 10_000,
             renderer: Renderer::default(),
@@ -201,6 +206,27 @@ impl Default for CursorTrailConfig {
             threshold: 2.0,
             opacity: 30.0,
             length: 40.0,
+        }
+    }
+}
+
+/// Efecto con el que aparece un panel nuevo.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanesConfig {
+    pub effect: PaneEffect,
+    /// Lo que dura, en milisegundos.
+    pub duration: f32,
+    /// Fuerza de los rebotes, en %.
+    pub strength: f32,
+}
+
+impl Default for PanesConfig {
+    fn default() -> Self {
+        Self {
+            effect: PaneEffect::default(),
+            duration: 650.0,
+            strength: 100.0,
         }
     }
 }
@@ -411,6 +437,15 @@ mod tests {
         let config = Config::from_toml("[power_type]\ncount = 20.0").unwrap();
         assert_eq!(config.power_type.count, 20.0);
         assert_eq!(config.power_type.life, 600.0);
+    }
+
+    #[test]
+    fn parsea_el_efecto_de_los_paneles() {
+        let config = Config::from_toml("[panes]\neffect = \"jelly\"").unwrap();
+        assert_eq!(config.panes.effect, PaneEffect::Jelly);
+        assert_eq!(config.panes.duration, 650.0);
+        assert_eq!(Config::default().panes.effect, PaneEffect::Bounce);
+        assert!(Config::from_toml("[panes]\neffect = \"otro\"").is_err());
     }
 
     #[test]

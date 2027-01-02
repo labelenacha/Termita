@@ -7,8 +7,8 @@
 
 use iced::{Point, Rectangle, Size};
 
-/// Hueco entre paneles, y alrededor de ellos cuando hay varios.
-pub const GAP: f32 = 7.0;
+/// Hueco entre paneles, por el que se ve el fondo de la ventana.
+pub const GAP: f32 = 10.0;
 /// Parte mínima de una división que conserva cada lado.
 const MIN_RATIO: f32 = 0.1;
 
@@ -391,15 +391,7 @@ impl<T: Copy + PartialEq> PaneLayout<T> {
 
     fn placed(&self, size: Size) -> (Vec<(T, Rectangle)>, Vec<Divider>) {
         let (mut panes, mut dividers) = (Vec::new(), Vec::new());
-        let mut area = Rectangle::with_size(size);
-        if !self.is_single() {
-            area = Rectangle {
-                x: GAP,
-                y: GAP,
-                width: (size.width - 2.0 * GAP).max(0.0),
-                height: (size.height - 2.0 * GAP).max(0.0),
-            };
-        }
+        let area = Rectangle::with_size(size);
         if self.zoomed {
             panes.push((self.focus, area));
         } else {
@@ -469,7 +461,7 @@ impl<T: Copy + PartialEq> PaneLayout<T> {
 mod tests {
     use super::*;
 
-    const SIZE: Size = Size::new(1021.0, 621.0);
+    const SIZE: Size = Size::new(1010.0, 610.0);
 
     /// 1 a la izquierda; 2 sobre 3 a la derecha.
     fn layout() -> PaneLayout<u32> {
@@ -497,9 +489,9 @@ mod tests {
         assert_eq!(layout.focus(), 3);
         assert_eq!(layout.panes(), vec![1, 2, 3]);
         let (a, b, c) = (rect(&layout, 1), rect(&layout, 2), rect(&layout, 3));
-        assert_eq!((a.x, a.y, a.width, a.height), (7.0, 7.0, 500.0, 607.0));
-        assert_eq!((b.x, b.width, b.height), (514.0, 500.0, 300.0));
-        assert_eq!((c.x, c.y, c.height), (514.0, 314.0, 300.0));
+        assert_eq!((a.x, a.y, a.width, a.height), (0.0, 0.0, 500.0, 610.0));
+        assert_eq!((b.x, b.width, b.height), (510.0, 500.0, 300.0));
+        assert_eq!((c.x, c.y, c.height), (510.0, 310.0, 300.0));
     }
 
     #[test]
@@ -517,7 +509,7 @@ mod tests {
         let mut layout = layout();
         assert!(layout.remove(3));
         assert_eq!(layout.focus(), 2);
-        assert_eq!(rect(&layout, 2).height, 607.0);
+        assert_eq!(rect(&layout, 2).height, 610.0);
         assert!(layout.remove(1));
         assert!(layout.is_single());
         assert_eq!(layout, PaneLayout::new(2));
@@ -531,7 +523,7 @@ mod tests {
         let mut layout = layout();
         layout.toggle_zoom();
         assert_eq!(layout.rects(SIZE).len(), 1);
-        assert_eq!(rect(&layout, 3).width, 1007.0);
+        assert_eq!(rect(&layout, 3).width, 1010.0);
         assert!(layout.dividers(SIZE).is_empty());
         // Cerrar otro no lo cambia; el foco, la división y quedarse solo, sí.
         layout.remove(1);

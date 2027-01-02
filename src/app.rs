@@ -36,9 +36,10 @@ use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
 use crate::links::Link;
 use crate::motion::{self, Slot, TabMotion};
-use crate::pane_view::{self, PaneAction, PaneContent};
+use crate::pane_motion::PaneEffect;
+use crate::pane_view::{self, PaneAction, PaneContent, PaneStyle};
 use crate::panel_resize::{self, PanelDrag, PanelResize, PanelSide};
-use crate::panes::{PaneLayout, Side};
+use crate::panes::{GAP, PaneLayout, Side};
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::reveal::{Anchor, Inner, reveal};
@@ -114,6 +115,8 @@ pub struct Termita {
     /// Paneles de cada pestaña.
     layouts: HashMap<TabId, PaneLayout<SessionId>>,
     next_tab: u64,
+    /// Sube cada vez que hay que repetir el efecto de los paneles como muestra.
+    effect_preview: u64,
     /// Estado de interfaz de cada ventana.
     windows: HashMap<window::Id, WindowState>,
     /// Pestaña o panel que se está arrastrando, si hay alguno.
@@ -486,6 +489,8 @@ pub enum Message {
     /// Activa o desactiva el desenfoque del fondo.
     SetBlur(bool),
     ResetBlur,
+    /// Cambia el efecto de los paneles nuevos; `None`, el de `config.toml`.
+    SetPaneEffect(Option<PaneEffect>),
     /// Descarta todos los cambios del menú de configuración.
     ResetAllSettings,
     /// Espera la próxima tecla de esa ventana como atajo de la acción.
@@ -528,6 +533,7 @@ impl Termita {
             workspace: Workspace::default(),
             layouts: HashMap::new(),
             next_tab: 0,
+            effect_preview: 0,
             windows: HashMap::new(),
             drag: None,
             pending_drop: None,
@@ -985,6 +991,11 @@ impl Termita {
                 self.settings.reset_blur();
                 self.save_settings();
             }
+            Message::SetPaneEffect(effect) => {
+                self.settings.set_pane_effect(effect, &self.config);
+                self.save_settings();
+                self.effect_preview += 1;
+            }
             Message::ResetAllSettings => {
                 self.settings.reset_all();
                 for state in self.windows.values_mut() {
@@ -1200,7 +1211,11 @@ impl Termita {
             };
             strip.visible(left, strip.width(active), scroll)
         });
-        let join = TerminalJoin::new(shown, edges);
+        let active_layout = active_tab.and_then(|tab| self.layouts.get(&tab));
+        // Con varios paneles, cada uno es una isla sobre el fondo de la ventana y
+        // la pestaña tampoco se une a ellos.
+        let islands = active_layout.is_some_and(|layout| !layout.is_single());
+        let join = TerminalJoin::new(shown.filter(|_| !islands), edges);
         let bar = tab_bar::view(
             window,
             labels,
@@ -1222,8 +1237,7 @@ impl Termita {
             &self.colors,
         );
 
-        let terminal: Element<'_, Message> = match active_tab.and_then(|tab| self.layouts.get(&tab))
-        {
+        let terminal: Element<'_, Message> = match active_layout {
             Some(layout) => {
                 let panes = layout
                     // Solo importa qué paneles están a la vista.
@@ -1239,7 +1253,18 @@ impl Termita {
                     Some(DropTarget::Pane(id, side)) => Some((id, side)),
                     _ => None,
                 };
-                pane_view::view(window, layout, panes, drop, &self.colors, ui_text)
+                let style = PaneStyle {
+                    scheme: &self.colors,
+                    text_size: ui_text,
+                    inset: self.pane_inset(layout.is_single()),
+                    effect: self.settings.pane_effect(&self.config),
+                    duration: Duration::from_millis(
+                        self.settings.value(Setting::PaneDuration, &self.config) as u64,
+                    ),
+                    strength: self.settings.value(Setting::PaneStrength, &self.config) / 100.0,
+                    preview: self.effect_preview,
+                };
+                pane_view::view(window, active_tab, layout, panes, drop, style)
             }
             None => column![].into(),
         };
@@ -1249,7 +1274,7 @@ impl Termita {
             .zip(active_tab)
             .map_or(1.0, |(state, id)| state.tab_motion.progress(id, now));
         let mut terminal = stack![terminal];
-        if progress < 1.0 {
+        if progress < 1.0 && !islands {
             let veil = background.scale_alpha(1.0 - progress);
             terminal = terminal.push(
                 container(column![])
@@ -1262,7 +1287,7 @@ impl Termita {
             .width(Fill)
             .height(Fill)
             .style(move |_theme| container::Style {
-                background: Some(background.into()),
+                background: (!islands).then_some(background.into()),
                 border: Border {
                     radius: iced::border::bottom(if margin > 0.0 {
                         TERMINAL_RADIUS
@@ -2711,7 +2736,7 @@ impl Termita {
     /// Abre una sesión nueva junto a un panel de la pestaña activa, en su mismo
     /// directorio.
     fn split_pane(&mut self, window: window::Id, target: SessionId, side: Side) {
-        let Some(area) = self.pane_area(window) else {
+        let Some(area) = self.pane_area_with(window, false) else {
             return;
         };
         let cwd = self
@@ -2775,8 +2800,26 @@ impl Termita {
         });
     }
 
-    /// Sitio de los paneles en la ventana: bajo la barra, entre los laterales.
+    /// Hueco alrededor de los paneles cuando hay varios. El margen de la ventana, si
+    /// lo hay, ya los separa de sus bordes.
+    fn pane_inset(&self, single: bool) -> Padding {
+        if single {
+            Padding::ZERO
+        } else if self.window_margin() > 0.0 {
+            Padding::ZERO.top(GAP)
+        } else {
+            Padding::new(GAP)
+        }
+    }
+
     fn pane_area(&self, window: window::Id) -> Option<Rectangle> {
+        let tab = self.workspace.active_tab(window)?;
+        self.pane_area_with(window, self.layouts.get(&tab)?.is_single())
+    }
+
+    /// Sitio de los paneles en la ventana, bajo la barra y entre los laterales, si
+    /// la pestaña tiene uno solo o varios.
+    fn pane_area_with(&self, window: window::Id, single: bool) -> Option<Rectangle> {
         let state = self.windows.get(&window)?;
         let margin = self.window_margin();
         let left = if state.sidebar_open && !self.sidebar_tabs().is_empty() {
@@ -2790,11 +2833,12 @@ impl Termita {
             0.0
         };
         let top = margin + self.tab_size().height;
+        let inset = self.pane_inset(single);
         Some(Rectangle {
-            x: margin + left,
-            y: top,
-            width: (state.size.width - 2.0 * margin - left - right).max(0.0),
-            height: (state.size.height - top - margin).max(0.0),
+            x: margin + left + inset.left,
+            y: top + inset.top,
+            width: (state.size.width - 2.0 * margin - left - right - inset.x()).max(0.0),
+            height: (state.size.height - top - margin - inset.y()).max(0.0),
         })
     }
 

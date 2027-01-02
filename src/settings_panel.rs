@@ -13,6 +13,7 @@ use iced::{Alignment, Background, Border, Element, Fill, window};
 use crate::app::Message;
 use crate::config::{ColorScheme, Config};
 use crate::keybindings::{Action, Keymap};
+use crate::pane_motion::PaneEffect;
 use crate::plugin_panel::{card_style, flat_button, toggler_style};
 use crate::settings::{Setting, Settings};
 use crate::sidebar::{BASE_TEXT_SIZE, Palette, row_style};
@@ -106,6 +107,7 @@ pub fn view<'a>(
                         .into_iter()
                         .filter(|setting| {
                             !Setting::TRAIL.contains(setting)
+                                && !Setting::PANES.contains(setting)
                                 && !Setting::POWER.contains(setting)
                                 && *setting != Setting::Opacity
                         })
@@ -125,6 +127,23 @@ pub fn view<'a>(
                 )
                 .spacing(6)
                 .padding([0, 8]);
+            let effect = content.settings.pane_effect(content.config);
+            cards = cards
+                .push(
+                    container(
+                        text("Paneles de una pestaña")
+                            .size(palette.text_size - 1.0)
+                            .color(color(palette.dim_text)),
+                    )
+                    .padding(iced::Padding::new(0.0).top(8)),
+                )
+                .push(pane_effect_card(content.settings, effect, palette));
+            if effect != PaneEffect::None {
+                cards = cards.push(card(Setting::PaneDuration));
+            }
+            if effect.has_strength() {
+                cards = cards.push(card(Setting::PaneStrength));
+            }
             if content.trail {
                 cards = cards
                     .push(
@@ -331,6 +350,52 @@ fn blur_card<'a>(settings: &Settings, config: &Config, palette: Palette) -> Elem
             .size(palette.text_size - 2.0)
             .color(color(palette.dim_text));
     card(column![title, description].spacing(6).into(), palette)
+}
+
+/// Efecto con el que aparece un panel nuevo.
+fn pane_effect_card<'a>(
+    settings: &Settings,
+    current: PaneEffect,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let mut title = row![
+        text("Efecto al abrir un panel")
+            .size(palette.text_size)
+            .color(color(palette.text))
+            .width(Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if settings.is_pane_effect_changed() {
+        title = title.push(reset_button(Message::SetPaneEffect(None), palette));
+    }
+    let choices = PaneEffect::ALL.into_iter().map(|effect| {
+        let active = effect == current;
+        button(
+            text(effect.label())
+                .size(palette.text_size - 1.0)
+                .color(color(if active {
+                    palette.text
+                } else {
+                    palette.dim_text
+                })),
+        )
+        .padding([4, 9])
+        .on_press(Message::SetPaneEffect(Some(effect)))
+        .style(move |_theme, status| key_style(status, active, palette))
+        .into()
+    });
+    let choices = row(choices).spacing(4).wrap().vertical_spacing(4);
+    let description = text(format!(
+        "{} Con varios paneles abiertos, al elegirlo se ve en el activo.",
+        current.description()
+    ))
+    .size(palette.text_size - 2.0)
+    .color(color(palette.dim_text));
+    card(
+        column![title, choices, description].spacing(8).into(),
+        palette,
+    )
 }
 
 fn shortcuts<'a>(

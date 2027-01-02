@@ -15,6 +15,7 @@ mod input;
 mod keybindings;
 mod links;
 mod motion;
+mod pane_motion;
 mod pane_view;
 mod panel_resize;
 mod panes;
