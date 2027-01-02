@@ -2,7 +2,7 @@
 
 Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y no se adelanta funcionalidad de hitos posteriores salvo que se pida.
 
-**Hito activo: ninguno.** Hitos 1, 2, 3, 4, 5, 9, 10, 11 y 12 completados.
+**Hito activo: ninguno.** Hitos 1, 2, 3, 4, 5, 6, 9, 10, 11, 12 y 13 completados.
 
 ## Hito 1 — Ventana con consola funcional (COMPLETADO)
 - Abrir una ventana nativa.
@@ -36,10 +36,13 @@ Hoja de ruta de Termita por hitos. Se trabaja siempre dentro del hito activo y n
 - Sistema de plugins para extender la terminal.
 - Plugins iniciales: temas (colores, fuentes) y ajustes de pequeños aspectos de la terminal (cursor, márgenes, opacidad, etc.).
 
-## Hito 6 — Paneles divididos
+## Hito 6 — Paneles divididos (COMPLETADO)
 - Dividir una pestaña en varios paneles (horizontal y vertical), cada uno con su propia sesión.
 - Cambiar el foco entre paneles, redimensionarlos y cerrarlos.
 - Un panel solo referencia un `SessionId` (como las pestañas en el Hito 2); el árbol del panel lateral sigue al panel con foco.
+- Aspecto inspirado en Rex: tarjetas redondeadas con cabecera (título, dividir, maximizar, cerrar), borde en el panel con foco y los demás atenuados. Con un solo panel la pestaña se ve como siempre.
+- Arrastrar una pestaña sobre el terminal la añade como panel, también en otra ventana; la cabecera de un panel se arrastra para recolocarlo, hacerlo pestaña o sacarlo.
+- Pendiente para otro momento: paneles flotantes y recordar la disposición entre arranques.
 
 ## Hito 7 — Paleta de comandos
 - Atajo (p. ej. `Ctrl+Shift+P`) que abre un buscador difuso de acciones: nueva pestaña, dividir panel, abrir/cerrar panel lateral, cambiar tema, etc.

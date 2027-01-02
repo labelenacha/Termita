@@ -1,11 +1,15 @@
 //! Modelo de ventanas y pestañas, sin dependencias de la interfaz.
 //!
 //! Cada ventana tiene una lista ordenada de pestañas y una pestaña activa.
-//! Una pestaña se identifica por un `T` (en la aplicación, el `SessionId` de
-//! su sesión), de modo que mover una pestaña entre ventanas solo mueve su
-//! identificador: la sesión sigue viva y no se reinicia.
+//! Una pestaña se identifica por un `T` (en la aplicación, un [`TabId`]; qué
+//! sesiones muestra lo dice su `PaneLayout`), de modo que mover una pestaña entre
+//! ventanas solo mueve su identificador: las sesiones siguen vivas.
 
 use std::collections::BTreeMap;
+
+/// Identificador de una pestaña.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowTabs<T> {
@@ -62,6 +66,17 @@ impl<W: Copy + Ord, T: Copy + PartialEq> Workspace<W, T> {
     /// Pestaña activa de una ventana.
     pub fn active_tab(&self, window: W) -> Option<T> {
         self.windows.get(&window).and_then(WindowTabs::active)
+    }
+
+    /// Otra pestaña de su misma ventana: la activa o, si es ella, su vecina.
+    pub fn companion(&self, tab: T) -> Option<T> {
+        let w = self.windows.get(&self.window_of(tab)?)?;
+        if let Some(active) = w.active().filter(|active| *active != tab) {
+            return Some(active);
+        }
+        let index = w.tabs.iter().position(|t| *t == tab)?;
+        let previous = index.checked_sub(1).and_then(|i| w.tabs.get(i));
+        previous.or_else(|| w.tabs.get(index + 1)).copied()
     }
 
     /// Ventana que contiene una pestaña.
@@ -177,16 +192,6 @@ impl<W: Copy + Ord, T: Copy + PartialEq> Workspace<W, T> {
             .and_then(|w| self.windows.get(&w))
             .is_some_and(|w| w.tabs.len() > 1)
     }
-
-    /// Saca una pestaña de su ventana y la pone sola en `new_window`.
-    pub fn detach(&mut self, tab: T, new_window: W) -> bool {
-        if !self.can_detach(tab) || self.windows.contains_key(&new_window) {
-            return false;
-        }
-        self.remove_tab(tab);
-        self.open_window(new_window, tab);
-        true
-    }
 }
 
 #[cfg(test)]
@@ -265,16 +270,28 @@ mod tests {
     }
 
     #[test]
+    fn la_companera_es_la_activa_o_la_vecina() {
+        let mut ws = workspace_with(&[10, 20, 30]);
+        assert_eq!(ws.companion(10), Some(30));
+        assert_eq!(ws.companion(30), Some(20));
+        ws.select_tab(10);
+        assert_eq!(ws.companion(10), Some(20));
+        assert_eq!(workspace_with(&[10]).companion(10), None);
+        assert_eq!(ws.companion(99), None);
+    }
+
+    #[test]
     fn sacar_una_pestana_a_otra_ventana() {
         let mut ws = workspace_with(&[10, 20]);
-        assert!(ws.detach(20, 2));
+        assert!(ws.can_detach(20));
+        assert!(!ws.remove_tab(20).unwrap().window_closed);
+        ws.open_window(2, 20);
         assert_eq!(ws.window(1).unwrap().tabs(), &[10]);
         assert_eq!(ws.window(2).unwrap().tabs(), &[20]);
         assert_eq!(ws.window_of(20), Some(2));
 
         // La única pestaña de una ventana no se puede sacar.
         assert!(!ws.can_detach(10));
-        assert!(!ws.detach(10, 3));
         assert_eq!(ws.windows().count(), 2);
     }
 
