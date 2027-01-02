@@ -1,8 +1,9 @@
 //! Aplicación `iced` multiventana: estado, mensajes, actualización y vista.
 //!
 //! Estructura: las sesiones viven en `sessions`, independientes de cualquier
-//! ventana. El [`Workspace`] dice qué pestañas (sesiones) tiene cada ventana,
-//! así que mover una pestaña a otra ventana no reinicia su shell.
+//! ventana. El [`Workspace`] dice qué pestañas tiene cada ventana y su
+//! [`PaneLayout`], qué sesiones muestra cada pestaña, así que mover una pestaña o
+//! un panel no reinicia su shell.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -19,8 +20,8 @@ use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::{column, container, mouse_area, pin, row, stack};
 use iced::{
-    Animation, Border, Element, Event, Fill, Padding, Point, Size, Subscription, Task, Theme,
-    window,
+    Animation, Border, Element, Event, Fill, Padding, Point, Rectangle, Size, Subscription, Task,
+    Theme, Vector, window,
 };
 
 use crate::about;
@@ -35,7 +36,9 @@ use crate::input;
 use crate::keybindings::{Action, KeyCombo, Keymap};
 use crate::links::Link;
 use crate::motion::{self, Slot, TabMotion};
+use crate::pane_view::{self, PaneAction, PaneContent};
 use crate::panel_resize::{self, PanelDrag, PanelResize, PanelSide};
+use crate::panes::{PaneLayout, Side};
 use crate::plugin_panel::{self, PanelContent, PanelTab};
 use crate::plugins::{Plugin, PluginStates};
 use crate::reveal::{Anchor, Inner, reveal};
@@ -55,7 +58,7 @@ use crate::terminal_view::{
 use crate::themes::{self, ThemeEntry, ThemeId};
 use crate::translucency::Translucency;
 use crate::window_frame::{self, FrameAction};
-use crate::workspace::Workspace;
+use crate::workspace::{Removed, TabId, Workspace};
 
 const APP_NAME: &str = "Termita";
 /// Píxeles que hay que mover una pestaña pulsada para empezar a arrastrarla.
@@ -65,6 +68,11 @@ const TAB_DRAG_THRESHOLD: f32 = 5.0;
 const MAX_FRAME_TIME: f32 = 0.05;
 /// Radio de las esquinas inferiores del terminal cuando la ventana lleva margen.
 const TERMINAL_RADIUS: f32 = 10.0;
+/// Margen mínimo del texto dentro de la tarjeta de un panel.
+const MIN_PANE_PADDING: f32 = 4.0;
+/// Al soltar algo fuera de su ventana, lo que se espera a que el puntero entre en
+/// otra ventana de Termita antes de abrir una nueva.
+const DROP_TIMEOUT: Duration = Duration::from_millis(150);
 const DEFAULT_TAB_TITLE: &str = "Terminal";
 
 /// Estado de la aplicación.
@@ -100,13 +108,18 @@ pub struct Termita {
     /// «Fuentes» o, sin ella, la de `config.toml`.
     metrics: CellMetrics,
     /// Todas las sesiones abiertas, sea cual sea su ventana.
-    sessions: HashMap<SessionId, Tab>,
+    sessions: HashMap<SessionId, Terminal>,
     /// Qué pestañas tiene cada ventana y cuál está activa.
-    workspace: Workspace<window::Id, SessionId>,
+    workspace: Workspace<window::Id, TabId>,
+    /// Paneles de cada pestaña.
+    layouts: HashMap<TabId, PaneLayout<SessionId>>,
+    next_tab: u64,
     /// Estado de interfaz de cada ventana.
     windows: HashMap<window::Id, WindowState>,
-    /// Pestaña que se está arrastrando, si hay alguna.
+    /// Pestaña o panel que se está arrastrando, si hay alguno.
     drag: Option<Drag>,
+    /// Lo que se soltó fuera de su ventana, mientras no se sabe dónde cayó.
+    pending_drop: Option<PendingDrop>,
     /// ¿Admiten transparencia las ventanas? (esquinas redondeadas, barra y
     /// paneles translúcidos).
     transparency: bool,
@@ -115,8 +128,8 @@ pub struct Termita {
     now: Instant,
 }
 
-/// Una pestaña: una sesión y su título.
-pub struct Tab {
+/// Una sesión y su título.
+pub struct Terminal {
     session: Session,
     title: Option<String>,
 }
@@ -139,7 +152,7 @@ struct WindowState {
     tab_scroll: f32,
     /// Pestaña activa, ancho disponible y ancho de la pestaña la última vez que
     /// se colocó la barra: si cambian, se desplaza hasta mostrar la activa.
-    tab_shown: Option<(SessionId, f32, f32)>,
+    tab_shown: Option<(TabId, f32, f32)>,
     /// ¿Está abierto el panel lateral?
     sidebar_open: bool,
     /// Pestaña elegida del panel lateral.
@@ -177,7 +190,7 @@ struct WindowState {
     /// Acción cuyo nuevo atajo se espera (la próxima tecla pulsada).
     capturing: Option<Action>,
     /// Pestañas que se despliegan o se pliegan.
-    tab_motion: TabMotion<SessionId>,
+    tab_motion: TabMotion<TabId>,
     /// Cuánto asoma el panel lateral. Sigue a `sidebar_open`.
     sidebar_motion: Animation<bool>,
     /// Cuánto asoma el panel derecho. Sigue a `plugin_panel`/`settings_panel`.
@@ -299,10 +312,35 @@ enum RightPanel {
     Settings,
 }
 
+/// Lo que se puede arrastrar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragItem {
+    Tab(TabId),
+    Pane(SessionId),
+}
+
+/// Dónde cae lo que se suelta en una ventana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropTarget {
+    /// Junto a un panel de la pestaña activa.
+    Pane(SessionId, Side),
+    Bar,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingDrop {
+    from: window::Id,
+    item: DragItem,
+    deadline: Instant,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     window: window::Id,
-    tab: SessionId,
+    item: DragItem,
+    /// Al arrastrar una pestaña sobre el terminal, la que se muestra debajo para
+    /// soltarla en ella.
+    host: Option<TabId>,
     /// Dónde se pulsó, en la ventana.
     origin: Point,
     /// Punto de la pestaña por el que se ha cogido, desde su borde izquierdo.
@@ -311,6 +349,10 @@ struct Drag {
     moving: bool,
     /// Último frame del desplazamiento automático en curso.
     last_frame: Option<Instant>,
+    /// Otra ventana de Termita en la que ha entrado el puntero. Con el botón
+    /// pulsado no puede entrar en ninguna, así que ya se soltó allí: `iced` agrupa
+    /// los eventos por ventana y este puede llegar antes que el de soltar.
+    landed: Option<(window::Id, Point, Instant)>,
 }
 
 #[derive(Debug, Clone)]
@@ -344,14 +386,19 @@ pub enum Message {
     OpenLink(String),
     NewTab(window::Id),
     NewWindow(window::Id),
-    CloseTab(SessionId),
+    /// Cierra una pestaña con todos sus paneles.
+    CloseTab(TabId),
+    /// Algo que se hizo en los paneles de la pestaña activa.
+    Pane(window::Id, PaneAction),
+    /// Un frame mientras se espera a saber dónde cayó lo soltado.
+    DropFrame(Instant),
     /// Botón izquierdo sobre una pestaña, en un punto de la ventana.
-    TabPressed(window::Id, SessionId, Point),
+    TabPressed(window::Id, TabId, Point),
     /// Nuevo desplazamiento de las pestañas (rueda o deslizador).
     TabsScrolled(window::Id, f32),
     /// Un frame mientras se arrastra una pestaña en un extremo de la barra.
     TabDragFrame(Instant),
-    Detach(SessionId),
+    Detach(TabId),
     CursorMoved(window::Id, Point),
     CursorLeft(window::Id),
     MouseReleased(window::Id),
@@ -479,8 +526,11 @@ impl Termita {
             metrics,
             sessions: HashMap::new(),
             workspace: Workspace::default(),
+            layouts: HashMap::new(),
+            next_tab: 0,
             windows: HashMap::new(),
             drag: None,
+            pending_drop: None,
             transparency: window_frame::transparency_supported(),
             now: Instant::now(),
         };
@@ -498,7 +548,10 @@ impl Termita {
 
         let size = app.default_window_size();
         let task = match app.spawn_session(std::env::current_dir().ok(), None, size) {
-            Some(session) => app.open_window(session, size),
+            Some(session) => {
+                let tab = app.add_layout(PaneLayout::new(session));
+                app.open_window(tab, size)
+            }
             // Sin shell no hay nada que mostrar: el error ya está en el log.
             None => iced::exit(),
         };
@@ -507,8 +560,7 @@ impl Termita {
 
     pub fn title(&self, window: window::Id) -> String {
         let title = self
-            .workspace
-            .active_tab(window)
+            .focused(window)
             .and_then(|id| self.sessions.get(&id))
             .and_then(|tab| tab.title.as_deref())
             .filter(|title| !title.is_empty());
@@ -573,7 +625,7 @@ impl Termita {
                     }
                     SessionEvent::Title(title) => tab.title = Some(title),
                     SessionEvent::ResetTitle => tab.title = None,
-                    SessionEvent::Exited => return self.close_tab(id),
+                    SessionEvent::Exited => return self.close_pane(id),
                 }
             }
             Message::KeyPressed {
@@ -599,15 +651,8 @@ impl Termita {
                 captured: false,
             } => return self.handle_key(window, &key, modifiers, text.as_deref(), combo),
             Message::Wheel(window, delta) => {
-                let lines = match delta {
-                    ScrollDelta::Lines { y, .. } => y * 3.0,
-                    ScrollDelta::Pixels { y, .. } => y / self.metrics.height,
-                };
-                let lines = lines.round() as i32;
-                if lines != 0
-                    && let Some(tab) = self.active_tab(window)
-                {
-                    tab.session.scroll(lines);
+                if let Some(id) = self.focused(window) {
+                    self.scroll_session(id, delta);
                 }
             }
             Message::Resized(id, size) => {
@@ -620,9 +665,11 @@ impl Termita {
                 if let Some(tab) = self.sessions.get_mut(&id) {
                     tab.session.resize(size);
                 }
+                // Con varios paneles no es el tamaño de una pestaña nueva.
                 if let Some(state) = self
-                    .workspace
-                    .window_of(id)
+                    .tab_of(id)
+                    .filter(|tab| self.layouts.get(tab).is_some_and(PaneLayout::is_single))
+                    .and_then(|tab| self.workspace.window_of(tab))
                     .and_then(|window| self.windows.get_mut(&window))
                 {
                     state.terminal = Some(size);
@@ -682,7 +729,8 @@ impl Termita {
                     .map_or_else(|| self.default_window_size(), |w| w.size);
                 let cwd = self.active_working_directory(from);
                 if let Some(session) = self.spawn_session(cwd, None, size) {
-                    return self.open_window(session, size);
+                    let tab = self.add_layout(PaneLayout::new(session));
+                    return self.open_window(tab, size);
                 }
             }
             Message::CloseTab(id) => return self.close_tab(id),
@@ -695,19 +743,9 @@ impl Termita {
                         let x = position.x - self.window_margin();
                         strip.to_strip(x, state.tab_scroll) - strip.left(index)
                     });
+                let host = self.workspace.companion(id);
                 self.workspace.select_tab(id);
-                if let Some(state) = self.windows.get_mut(&window) {
-                    state.cursor = None;
-                    state.cursor_left = false;
-                }
-                self.drag = Some(Drag {
-                    window,
-                    tab: id,
-                    origin: position,
-                    grab,
-                    moving: false,
-                    last_frame: None,
-                });
+                self.start_drag(window, DragItem::Tab(id), host, position, grab);
             }
             Message::TabsScrolled(window, offset) => {
                 if let Some(state) = self.windows.get_mut(&window) {
@@ -723,11 +761,20 @@ impl Termita {
                     state.cursor = Some(position);
                     state.cursor_left = false;
                 }
-                if let Some(drag) = &mut self.drag
-                    && drag.window == window
-                {
-                    drag.moving |= position.distance(drag.origin) >= TAB_DRAG_THRESHOLD;
+                if let Some(drag) = &mut self.drag {
+                    if drag.window == window {
+                        drag.moving |= position.distance(drag.origin) >= TAB_DRAG_THRESHOLD;
+                    } else {
+                        drag.landed = Some((window, position, self.now));
+                    }
                 }
+                // Con el botón ya suelto, el puntero entra en la ventana que tiene
+                // debajo: ahí cayó.
+                if let Some(pending) = self.pending_drop.filter(|drop| drop.from != window) {
+                    self.pending_drop = None;
+                    return self.drop_at(window, position, pending.item);
+                }
+                self.show_drag_host();
                 self.reorder_dragged();
             }
             Message::CursorLeft(window) => {
@@ -736,16 +783,42 @@ impl Termita {
                 }
             }
             Message::MouseReleased(window) => {
-                if let Some(drag) = self.drag.take()
-                    && drag.window == window
-                    && self
-                        .windows
-                        .get(&window)
-                        .is_some_and(WindowState::cursor_outside)
-                {
-                    return self.detach(drag.tab);
+                let Some(drag) = self.drag.take() else {
+                    return Task::none();
+                };
+                let Some(state) = self.windows.get(&drag.window) else {
+                    return Task::none();
+                };
+                if drag.window != window || !drag.moving {
+                    return Task::none();
+                }
+                if state.cursor_outside() {
+                    if self.windows.len() == 1 {
+                        return self.move_to_new_window(drag.item);
+                    }
+                    if let Some((target, position, at)) = drag.landed
+                        && self.now.duration_since(at) < DROP_TIMEOUT
+                    {
+                        return self.drop_at(target, position, drag.item);
+                    }
+                    self.pending_drop = Some(PendingDrop {
+                        from: window,
+                        item: drag.item,
+                        deadline: self.now + DROP_TIMEOUT,
+                    });
+                } else if let Some(cursor) = state.cursor {
+                    return self.drop_at(window, cursor, drag.item);
                 }
             }
+            Message::DropFrame(now) => {
+                if let Some(pending) = self.pending_drop
+                    && now >= pending.deadline
+                {
+                    self.pending_drop = None;
+                    return self.move_to_new_window(pending.item);
+                }
+            }
+            Message::Pane(window, action) => return self.pane_action(window, action),
             Message::WindowResized(window, size) => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.size = size;
@@ -774,8 +847,10 @@ impl Termita {
             Message::BlurUpdated => {}
             Message::WindowClosed(window) => {
                 background_blur::forget(window);
-                for id in self.workspace.remove_window(window) {
-                    self.sessions.remove(&id);
+                for tab in self.workspace.remove_window(window) {
+                    for id in self.remove_layout(tab) {
+                        self.sessions.remove(&id);
+                    }
                 }
                 self.windows.remove(&window);
                 if self.workspace.is_empty() {
@@ -999,7 +1074,7 @@ impl Termita {
                 }
             }
             Message::InsertCommand(window, command) => {
-                if let Some(tab) = self.active_tab(window)
+                if let Some(tab) = self.focused_terminal(window)
                     && !tab.session.insert_command(&command)
                 {
                     tracing::info!(
@@ -1026,7 +1101,7 @@ impl Termita {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.menu = None;
                 }
-                if let Some(tab) = self.active_tab(window)
+                if let Some(tab) = self.focused_terminal(window)
                     && !tab.session.change_directory(&path)
                 {
                     tracing::info!("cd: hay otro programa en primer plano; no se escribe nada");
@@ -1109,7 +1184,9 @@ impl Termita {
             .drag
             .filter(|drag| drag.window == window)
             .and_then(|drag| {
-                let index = labels.iter().position(|tab| tab.id == Some(drag.tab))?;
+                let index = labels
+                    .iter()
+                    .position(|tab| tab.id.map(DragItem::Tab) == Some(drag.item))?;
                 Some((index, self.dragged_left(&drag)?))
             });
         let active_tab = tabs.active();
@@ -1145,36 +1222,27 @@ impl Termita {
             &self.colors,
         );
 
-        let terminal: Element<'_, Message> =
-            match tabs.active().and_then(|id| self.sessions.get(&id)) {
-                Some(tab) => terminal_view::terminal(TerminalView {
-                    session: &tab.session,
-                    scheme: &self.colors,
-                    metrics: self.metrics,
-                    block_style: &self.block_style,
-                    bleed: self.settings.value(Setting::Padding, &self.config),
-                    on_resize: Message::Resized,
-                    on_select: Message::Select,
-                    on_input: Message::Input,
-                    links: self.plugins.is_enabled(Plugin::Links),
-                    cursor_trail: self
-                        .plugins
-                        .is_enabled(Plugin::CursorTrail)
-                        .then(|| self.trail_options()),
-                    power_type: self
-                        .plugins
-                        .is_enabled(Plugin::PowerType)
-                        .then(|| self.power_options()),
-                    hovered_link: self
-                        .hovered_link
-                        .as_ref()
-                        .filter(|(id, _)| *id == tab.session.id())
-                        .map(|(_, link)| link),
-                    on_link_hover: Message::LinkHover,
-                    on_open_link: Message::OpenLink,
-                }),
-                None => column![].into(),
-            };
+        let terminal: Element<'_, Message> = match active_tab.and_then(|tab| self.layouts.get(&tab))
+        {
+            Some(layout) => {
+                let panes = layout
+                    // Solo importa qué paneles están a la vista.
+                    .rects(Size::ZERO)
+                    .into_iter()
+                    .filter_map(|(id, _)| self.pane(layout, id))
+                    .collect();
+                let drop = self
+                    .drag
+                    .filter(|drag| drag.window == window && drag.moving)
+                    .and_then(|drag| self.drop_target(window, state?.cursor?, drag.item));
+                let drop = match drop {
+                    Some(DropTarget::Pane(id, side)) => Some((id, side)),
+                    _ => None,
+                };
+                pane_view::view(window, layout, panes, drop, &self.colors, ui_text)
+            }
+            None => column![].into(),
+        };
 
         // El contenido de una pestaña nueva aparece desde el color de fondo.
         let progress = state
@@ -1190,10 +1258,6 @@ impl Termita {
                     .style(move |_theme| container::background(veil)),
             );
         }
-        let terminal = container(terminal)
-            .width(Fill)
-            .height(Fill)
-            .padding(self.settings.value(Setting::Padding, &self.config));
         let terminal = container(reveal(terminal, Fill, Inner::Offset(pending), Anchor::Left))
             .width(Fill)
             .height(Fill)
@@ -1423,7 +1487,7 @@ impl Termita {
 
         // El seguimiento del ratón solo hace falta mientras se arrastra una
         // pestaña; así no se procesa un mensaje por cada movimiento.
-        let drag = if self.drag.is_some() {
+        let drag = if self.drag.is_some() || self.pending_drop.is_some() {
             iced::event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     Some(Message::CursorMoved(window, position))
@@ -1456,6 +1520,12 @@ impl Termita {
             Subscription::none()
         };
 
+        let drop_frames = if self.pending_drop.is_some() {
+            window::frames().map(Message::DropFrame)
+        } else {
+            Subscription::none()
+        };
+
         let sessions = self.sessions.values().map(|tab| {
             Subscription::run_with(
                 SessionEvents {
@@ -1472,6 +1542,7 @@ impl Termita {
                 drag,
                 frames,
                 drag_frames,
+                drop_frames,
                 window::close_events().map(Message::WindowClosed),
             ]
             .into_iter()
@@ -1498,6 +1569,19 @@ impl Termita {
                 state.menu = None;
                 state.app_menu = false;
                 state.about = false;
+                return Task::none();
+            }
+            // Escape cancela el arrastre de una pestaña o un panel.
+            if self.drag.is_some_and(|drag| drag.moving)
+                && key.as_ref() == Key::Named(Named::Escape)
+            {
+                if let Some(Drag {
+                    item: DragItem::Tab(tab),
+                    ..
+                }) = self.drag.take()
+                {
+                    self.workspace.select_tab(tab);
+                }
                 return Task::none();
             }
             // El panel de configuración espera un atajo nuevo: la tecla no
@@ -1544,7 +1628,7 @@ impl Termita {
             return Task::none();
         }
 
-        let Some(tab) = self.active_tab(window) else {
+        let Some(tab) = self.focused_terminal(window) else {
             return Task::none();
         };
         let app_cursor = tab
@@ -1578,23 +1662,45 @@ impl Termita {
 
     /// Ejecuta la acción de un atajo en una ventana.
     fn run_action(&mut self, window: window::Id, action: Action) -> Task<Message> {
-        let active = self.workspace.active_tab(window);
+        let active = self.focused(window);
         match action {
             Action::NewTab => self.new_tab(window),
-            Action::CloseTab => return active.map_or_else(Task::none, |id| self.close_tab(id)),
+            Action::CloseTab => return active.map_or_else(Task::none, |id| self.close_pane(id)),
             Action::NewWindow => return self.handle(Message::NewWindow(window)),
-            Action::DetachTab => return active.map_or_else(Task::none, |id| self.detach(id)),
+            Action::DetachTab => {
+                let tab = self.workspace.active_tab(window);
+                return tab.map_or_else(Task::none, |tab| self.detach(tab));
+            }
+            Action::SplitRight | Action::SplitDown => {
+                let side = if action == Action::SplitRight {
+                    Side::Right
+                } else {
+                    Side::Down
+                };
+                if let Some(pane) = active {
+                    self.split_pane(window, pane, side);
+                }
+            }
+            Action::FocusLeft => self.focus_toward(window, Side::Left),
+            Action::FocusRight => self.focus_toward(window, Side::Right),
+            Action::FocusUp => self.focus_toward(window, Side::Up),
+            Action::FocusDown => self.focus_toward(window, Side::Down),
+            Action::ZoomPane => {
+                if let Some(layout) = self.active_layout(window) {
+                    layout.toggle_zoom();
+                }
+            }
             Action::NextTab => self.workspace.cycle(window, 1),
             Action::PreviousTab => self.workspace.cycle(window, -1),
             Action::Copy => return self.copy_selection(active),
             Action::PreviousBlock | Action::NextBlock => {
-                if let Some(tab) = self.active_tab(window) {
+                if let Some(tab) = self.focused_terminal(window) {
                     tab.session.jump_to_block(action == Action::NextBlock);
                 }
             }
             Action::CopyBlockOutput => {
                 return self
-                    .active_tab(window)
+                    .focused_terminal(window)
                     .and_then(|tab| tab.session.block_output())
                     .map_or_else(Task::none, iced::clipboard::write);
             }
@@ -1606,7 +1712,7 @@ impl Termita {
             Action::ToggleSidebar => self.toggle_sidebar(window),
             Action::OpenSettings => self.toggle_settings_panel(window),
             Action::ScrollPageUp | Action::ScrollPageDown => {
-                if let Some(tab) = self.active_tab(window) {
+                if let Some(tab) = self.focused_terminal(window) {
                     let page = tab.session.size().lines as i32;
                     let lines = if action == Action::ScrollPageUp {
                         page
@@ -1856,7 +1962,7 @@ impl Termita {
     }
 
     /// Lugar de una pestaña en la barra, contando los huecos que se cierran.
-    fn tab_slot(&self, window: window::Id, tab: SessionId) -> Option<usize> {
+    fn tab_slot(&self, window: window::Id, tab: TabId) -> Option<usize> {
         let tabs = self.workspace.window(window)?.tabs();
         let motion = &self.windows.get(&window)?.tab_motion;
         motion
@@ -1868,8 +1974,14 @@ impl Termita {
     /// Posición en la tira de la pestaña que se arrastra: la del puntero, sin
     /// salirse de la parte visible. `None` si aún es un simple clic.
     fn dragged_left(&self, drag: &Drag) -> Option<f32> {
+        let DragItem::Tab(_) = drag.item else {
+            return None;
+        };
         let state = self.windows.get(&drag.window)?;
         let cursor = state.cursor.filter(|_| drag.moving)?;
+        if self.over_host(drag) {
+            return None;
+        }
         let strip = self.tab_strip(drag.window)?;
         let offset = strip.clamp(state.tab_scroll);
         let left = strip.to_strip(cursor.x - self.window_margin(), offset) - drag.grab;
@@ -1879,12 +1991,13 @@ impl Termita {
     /// Lleva la pestaña arrastrada al puesto sobre el que está.
     fn reorder_dragged(&mut self) {
         if let Some(drag) = self.drag
+            && let DragItem::Tab(tab) = drag.item
             && let Some(left) = self.dragged_left(&drag)
             && let Some(strip) = self.tab_strip(drag.window)
             && let Some(tabs) = self.workspace.window(drag.window)
         {
             let slot = strip.slot(left, tabs.tabs().len());
-            self.workspace.move_tab(drag.tab, slot);
+            self.workspace.move_tab(tab, slot);
         }
     }
 
@@ -1892,6 +2005,8 @@ impl Termita {
     fn drag_scroll_speed(&self) -> f32 {
         let speed = || {
             let drag = self.drag.filter(|drag| drag.moving)?;
+            // Solo con la pestaña en la barra.
+            self.dragged_left(&drag)?;
             let state = self.windows.get(&drag.window)?;
             let strip = self.tab_strip(drag.window)?;
             let x = state.cursor?.x - self.window_margin();
@@ -2249,7 +2364,7 @@ impl Termita {
     /// Escribe la ruta de un archivo del árbol en la pestaña activa, relativa
     /// a la carpeta de la shell si está dentro de ella.
     fn insert_tree_path(&mut self, window: window::Id, path: &Path) {
-        if let Some(tab) = self.active_tab(window) {
+        if let Some(tab) = self.focused_terminal(window) {
             let cwd = tab.session.working_directory().unwrap_or_default();
             let shown = path.strip_prefix(&cwd).unwrap_or(path);
             if !tab.session.insert_path(shown) {
@@ -2316,10 +2431,11 @@ impl Termita {
         let (size, terminal) = (state.size, state.terminal);
         let cwd = self.active_working_directory(window);
         if let Some(session) = self.spawn_session(cwd, terminal, size) {
-            self.workspace.add_tab(window, session);
+            let tab = self.add_layout(PaneLayout::new(session));
+            self.workspace.add_tab(window, tab);
             let duration = self.animation_duration();
             if let Some(state) = self.windows.get_mut(&window) {
-                state.tab_motion.add(session, duration);
+                state.tab_motion.add(tab, duration);
                 state.tab_motion.start(self.now);
             }
         }
@@ -2327,7 +2443,7 @@ impl Termita {
 
     /// Una pestaña va a salir de su ventana (cerrada o sacada a otra): deja un
     /// hueco que se cierra poco a poco.
-    fn collapse_tab(&mut self, id: SessionId) {
+    fn collapse_tab(&mut self, id: TabId) {
         let Some(window) = self.workspace.window_of(id) else {
             return;
         };
@@ -2344,7 +2460,14 @@ impl Termita {
         }
     }
 
-    fn tab_title(&self, id: SessionId) -> String {
+    /// Título de una pestaña: el de su panel con foco.
+    fn tab_title(&self, id: TabId) -> String {
+        self.layouts
+            .get(&id)
+            .map_or_else(String::new, |layout| self.pane_title(layout.focus()))
+    }
+
+    fn pane_title(&self, id: SessionId) -> String {
         self.sessions
             .get(&id)
             .and_then(|tab| tab.title.clone())
@@ -2358,56 +2481,487 @@ impl Termita {
         Duration::from_millis(millis.clamp(0.0, 2000.0) as u64)
     }
 
-    fn close_tab(&mut self, id: SessionId) -> Task<Message> {
-        self.collapse_tab(id);
-        // Al soltar la sesión se cierra el PTY y la shell recibe SIGHUP.
-        self.sessions.remove(&id);
-        if self.drag.is_some_and(|drag| drag.tab == id) {
-            self.drag = None;
+    /// Cierra una pestaña y todos sus paneles.
+    fn close_tab(&mut self, tab: TabId) -> Task<Message> {
+        self.collapse_tab(tab);
+        for id in self.remove_layout(tab) {
+            self.forget_session(id);
         }
+        self.cancel_drag(DragItem::Tab(tab));
+        self.remove_tab(tab)
+    }
 
-        let Some(removed) = self.workspace.remove_tab(id) else {
+    /// Cierra un panel; si es el último, también su pestaña.
+    fn close_pane(&mut self, id: SessionId) -> Task<Message> {
+        let Some(tab) = self.tab_of(id) else {
             return Task::none();
         };
-        if !removed.window_closed {
-            return Task::none();
+        let removed = self
+            .layouts
+            .get_mut(&tab)
+            .is_some_and(|layout| layout.remove(id));
+        if !removed {
+            return self.close_tab(tab);
         }
-        self.windows.remove(&removed.window);
+        self.forget_session(id);
+        Task::none()
+    }
+
+    /// Al soltar la sesión se cierra el PTY y la shell recibe SIGHUP.
+    fn forget_session(&mut self, id: SessionId) {
+        self.sessions.remove(&id);
+        self.cancel_drag(DragItem::Pane(id));
+    }
+
+    fn cancel_drag(&mut self, item: DragItem) {
+        self.drag.take_if(|drag| drag.item == item);
+        self.pending_drop.take_if(|drop| drop.item == item);
+    }
+
+    /// Quita una pestaña de su ventana y, si era la última, cierra la ventana.
+    fn remove_tab(&mut self, tab: TabId) -> Task<Message> {
+        let Some(Removed {
+            window,
+            window_closed: true,
+        }) = self.workspace.remove_tab(tab)
+        else {
+            return Task::none();
+        };
+        self.windows.remove(&window);
         if self.workspace.is_empty() {
             iced::exit()
         } else {
-            window::close(removed.window)
+            window::close(window)
         }
     }
 
     /// Saca una pestaña a una ventana nueva del mismo tamaño, sin reiniciarla.
-    fn detach(&mut self, id: SessionId) -> Task<Message> {
-        if !self.workspace.can_detach(id) {
+    fn detach(&mut self, tab: TabId) -> Task<Message> {
+        if !self.workspace.can_detach(tab) {
             return Task::none();
         }
-        let size = self
-            .workspace
-            .window_of(id)
-            .and_then(|window| self.windows.get(&window))
-            .map_or_else(|| self.default_window_size(), |state| state.size);
+        let size = self.window_size_of(tab);
+        self.collapse_tab(tab);
+        let removed = self.remove_tab(tab);
+        Task::batch([removed, self.open_detached(tab, size)])
+    }
 
-        let (new_window, open) = window::open(self.window_settings(size));
-        self.collapse_tab(id);
-        self.workspace.detach(id, new_window);
+    fn window_size_of(&self, tab: TabId) -> Size {
+        self.workspace
+            .window_of(tab)
+            .and_then(|window| self.windows.get(&window))
+            .map_or_else(|| self.default_window_size(), |state| state.size)
+    }
+
+    /// Ventana nueva para una pestaña que ya no está en ninguna.
+    fn open_detached(&mut self, tab: TabId, size: Size) -> Task<Message> {
+        let (window, open) = window::open(self.window_settings(size));
+        self.workspace.open_window(window, tab);
         let duration = self.animation_duration();
         let mut state = WindowState::new(size, duration);
         // En su ventana se despliega cuando esta ya se ve (`WindowOpened`).
-        state.tab_motion.add(id, duration);
-        self.windows.insert(new_window, state);
+        state.tab_motion.add(tab, duration);
+        self.windows.insert(window, state);
         open.map(Message::WindowOpened)
     }
 
-    fn open_window(&mut self, session: SessionId, size: Size) -> Task<Message> {
+    fn open_window(&mut self, tab: TabId, size: Size) -> Task<Message> {
         let (id, open) = window::open(self.window_settings(size));
-        self.workspace.open_window(id, session);
+        self.workspace.open_window(id, tab);
         self.windows
             .insert(id, WindowState::new(size, self.animation_duration()));
         open.map(Message::WindowOpened)
+    }
+
+    // --- Paneles ------------------------------------------------------------
+
+    /// Registra los paneles de una pestaña nueva.
+    fn add_layout(&mut self, layout: PaneLayout<SessionId>) -> TabId {
+        let tab = TabId(self.next_tab);
+        self.next_tab += 1;
+        self.layouts.insert(tab, layout);
+        tab
+    }
+
+    /// Olvida los paneles de una pestaña y los devuelve.
+    fn remove_layout(&mut self, tab: TabId) -> Vec<SessionId> {
+        self.layouts
+            .remove(&tab)
+            .map(|layout| layout.panes())
+            .unwrap_or_default()
+    }
+
+    /// Pestaña en la que está un panel.
+    fn tab_of(&self, pane: SessionId) -> Option<TabId> {
+        self.layouts
+            .iter()
+            .find(|(_, layout)| layout.contains(pane))
+            .map(|(tab, _)| *tab)
+    }
+
+    fn active_layout(&mut self, window: window::Id) -> Option<&mut PaneLayout<SessionId>> {
+        let tab = self.workspace.active_tab(window)?;
+        self.layouts.get_mut(&tab)
+    }
+
+    fn focus_toward(&mut self, window: window::Id, side: Side) {
+        if let Some(layout) = self.active_layout(window) {
+            layout.focus_toward(side);
+        }
+    }
+
+    /// Margen del texto en los terminales de una pestaña.
+    fn pane_padding(&self, layout: &PaneLayout<SessionId>) -> Padding {
+        let padding = self.settings.value(Setting::Padding, &self.config);
+        if layout.is_single() {
+            Padding::new(padding)
+        } else {
+            // Arriba, la cabecera ya separa el texto del borde.
+            let top = (padding / 2.0).max(MIN_PANE_PADDING);
+            Padding::new(padding.max(MIN_PANE_PADDING)).top(top)
+        }
+    }
+
+    /// Lo que se dibuja de un panel.
+    fn pane(&self, layout: &PaneLayout<SessionId>, id: SessionId) -> Option<PaneContent<'_>> {
+        let session = &self.sessions.get(&id)?.session;
+        let focused = id == layout.focus();
+        let padding = self.pane_padding(layout);
+        let terminal = terminal_view::terminal(TerminalView {
+            session,
+            scheme: &self.colors,
+            metrics: self.metrics,
+            block_style: &self.block_style,
+            bleed: padding.left.min(padding.top),
+            focused,
+            on_resize: Message::Resized,
+            on_select: Message::Select,
+            on_input: Message::Input,
+            links: self.plugins.is_enabled(Plugin::Links),
+            cursor_trail: (focused && self.plugins.is_enabled(Plugin::CursorTrail))
+                .then(|| self.trail_options()),
+            power_type: self
+                .plugins
+                .is_enabled(Plugin::PowerType)
+                .then(|| self.power_options()),
+            hovered_link: self
+                .hovered_link
+                .as_ref()
+                .filter(|(link, _)| *link == id)
+                .map(|(_, link)| link),
+            on_link_hover: Message::LinkHover,
+            on_open_link: Message::OpenLink,
+        });
+        Some(PaneContent {
+            id,
+            title: self.pane_title(id),
+            terminal: container(terminal)
+                .width(Fill)
+                .height(Fill)
+                .padding(padding)
+                .into(),
+        })
+    }
+
+    fn pane_action(&mut self, window: window::Id, action: PaneAction) -> Task<Message> {
+        match action {
+            PaneAction::Scrolled(id, delta) => self.scroll_session(id, delta),
+            PaneAction::Pressed(id, position) => {
+                self.start_drag(window, DragItem::Pane(id), None, position, 0.0);
+            }
+            PaneAction::Split(id, side) => self.split_pane(window, id, side),
+            PaneAction::Close(id) => return self.close_pane(id),
+            // La vista se vuelve a colocar tras cualquier mensaje.
+            PaneAction::ResizeEnd => {}
+            PaneAction::Focus(id) | PaneAction::Zoom(id) => {
+                if let Some(layout) = self.active_layout(window) {
+                    layout.set_focus(id);
+                    if matches!(action, PaneAction::Zoom(_)) {
+                        layout.toggle_zoom();
+                    }
+                }
+            }
+            PaneAction::Ratio(divider, ratio) => {
+                if let Some(layout) = self.active_layout(window) {
+                    layout.set_ratio(divider, ratio);
+                }
+            }
+            PaneAction::Balance => {
+                if let Some(layout) = self.active_layout(window) {
+                    layout.balance();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn scroll_session(&self, id: SessionId, delta: ScrollDelta) {
+        let lines = match delta {
+            ScrollDelta::Lines { y, .. } => y * 3.0,
+            ScrollDelta::Pixels { y, .. } => y / self.metrics.height,
+        };
+        let lines = lines.round() as i32;
+        if lines != 0
+            && let Some(tab) = self.sessions.get(&id)
+        {
+            tab.session.scroll(lines);
+        }
+    }
+
+    /// Abre una sesión nueva junto a un panel de la pestaña activa, en su mismo
+    /// directorio.
+    fn split_pane(&mut self, window: window::Id, target: SessionId, side: Side) {
+        let Some(area) = self.pane_area(window) else {
+            return;
+        };
+        let cwd = self
+            .sessions
+            .get(&target)
+            .and_then(|tab| tab.session.working_directory());
+        let Some(layout) = self.active_layout(window) else {
+            return;
+        };
+        // Se prueba la división para abrir la shell ya con su tamaño.
+        let mut trial = layout.clone();
+        let probe = SessionId::next();
+        if !trial.split(target, side, probe) {
+            return;
+        }
+        let padding = self.pane_padding(&trial);
+        let size = trial
+            .rects(area.size())
+            .into_iter()
+            .find(|(id, _)| *id == probe)
+            .map(|(_, card)| {
+                let body = pane_view::body_size(card.size(), self.ui_text_size());
+                TerminalSize::from_pixels(
+                    body.width - padding.x(),
+                    body.height - padding.y(),
+                    self.metrics.width,
+                    self.metrics.height,
+                )
+            });
+        if let Some(session) = self.spawn_session(cwd, size, area.size())
+            && let Some(layout) = self.active_layout(window)
+        {
+            layout.split(target, side, session);
+        }
+    }
+
+    // --- Arrastrar pestañas y paneles ---------------------------------------
+
+    fn start_drag(
+        &mut self,
+        window: window::Id,
+        item: DragItem,
+        host: Option<TabId>,
+        origin: Point,
+        grab: f32,
+    ) {
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.cursor = None;
+            state.cursor_left = false;
+        }
+        self.pending_drop = None;
+        self.drag = Some(Drag {
+            window,
+            item,
+            host,
+            origin,
+            grab,
+            moving: false,
+            last_frame: None,
+            landed: None,
+        });
+    }
+
+    /// Sitio de los paneles en la ventana: bajo la barra, entre los laterales.
+    fn pane_area(&self, window: window::Id) -> Option<Rectangle> {
+        let state = self.windows.get(&window)?;
+        let margin = self.window_margin();
+        let left = if state.sidebar_open && !self.sidebar_tabs().is_empty() {
+            self.panel_width(state, PanelSide::Left)
+        } else {
+            0.0
+        };
+        let right = if state.open_panel().is_some() {
+            self.panel_width(state, PanelSide::Right)
+        } else {
+            0.0
+        };
+        let top = margin + self.tab_size().height;
+        Some(Rectangle {
+            x: margin + left,
+            y: top,
+            width: (state.size.width - 2.0 * margin - left - right).max(0.0),
+            height: (state.size.height - top - margin).max(0.0),
+        })
+    }
+
+    /// ¿Está una pestaña arrastrada sobre el terminal, con otra donde soltarla?
+    fn over_host(&self, drag: &Drag) -> bool {
+        let cursor = self
+            .windows
+            .get(&drag.window)
+            .and_then(|state| state.cursor);
+        drag.moving
+            && drag.host.is_some()
+            && cursor
+                .zip(self.pane_area(drag.window))
+                .is_some_and(|(cursor, area)| area.contains(cursor))
+    }
+
+    /// Mientras una pestaña se arrastra sobre el terminal se ve la otra, en la que
+    /// se puede soltar; de vuelta en la barra, la arrastrada.
+    fn show_drag_host(&mut self) {
+        if let Some(drag) = self.drag.filter(|drag| drag.moving)
+            && let DragItem::Tab(tab) = drag.item
+        {
+            let host = drag.host.filter(|_| self.over_host(&drag));
+            self.workspace.select_tab(host.unwrap_or(tab));
+        }
+    }
+
+    /// Dónde cae lo arrastrado si se suelta en un punto de una ventana.
+    fn drop_target(&self, window: window::Id, point: Point, item: DragItem) -> Option<DropTarget> {
+        let area = self.pane_area(window)?;
+        if point.y < area.y {
+            return Some(DropTarget::Bar);
+        }
+        let tab = self.workspace.active_tab(window)?;
+        let point = point - Vector::new(area.x, area.y);
+        let (pane, card) = self
+            .layouts
+            .get(&tab)?
+            .rects(area.size())
+            .into_iter()
+            .find(|(_, card)| card.contains(point))?;
+        // Sobre sí mismo no hay nada que mover.
+        if item == DragItem::Tab(tab) || item == DragItem::Pane(pane) {
+            return None;
+        }
+        Some(DropTarget::Pane(pane, Side::nearest(point, card)))
+    }
+
+    /// Suelta una pestaña o un panel en un punto de una ventana.
+    fn drop_at(&mut self, window: window::Id, point: Point, item: DragItem) -> Task<Message> {
+        match (self.drop_target(window, point, item), item) {
+            (Some(DropTarget::Pane(target, side)), _) => self.dock(window, item, target, side),
+            (Some(DropTarget::Bar), DragItem::Tab(tab))
+                if self.workspace.window_of(tab) == Some(window) =>
+            {
+                Task::none()
+            }
+            (Some(DropTarget::Bar), _) => self.drop_on_bar(window, point, item),
+            (None, DragItem::Tab(tab)) => {
+                self.workspace.select_tab(tab);
+                Task::none()
+            }
+            (None, DragItem::Pane(_)) => Task::none(),
+        }
+    }
+
+    /// Añade lo arrastrado como panel de la pestaña activa, junto a `target`.
+    fn dock(
+        &mut self,
+        window: window::Id,
+        item: DragItem,
+        target: SessionId,
+        side: Side,
+    ) -> Task<Message> {
+        if let DragItem::Pane(pane) = item
+            && let Some(layout) = self.active_layout(window)
+            && layout.contains(pane)
+        {
+            layout.move_pane(pane, target, side);
+            return Task::none();
+        }
+        let Some(host) = self.workspace.active_tab(window) else {
+            return Task::none();
+        };
+        let (layout, task) = self.take(item);
+        if let Some(moved) = layout
+            && let Some(host) = self.layouts.get_mut(&host)
+        {
+            host.insert(target, side, moved);
+        }
+        // Al quitar una pestaña pudo cambiar la activa.
+        self.workspace.select_tab(host);
+        task
+    }
+
+    /// Añade lo arrastrado a la barra como pestaña.
+    fn drop_on_bar(&mut self, window: window::Id, point: Point, item: DragItem) -> Task<Message> {
+        let index = self
+            .tab_strip(window)
+            .zip(self.windows.get(&window))
+            .zip(self.workspace.window(window))
+            .map_or(usize::MAX, |((strip, state), tabs)| {
+                let offset = strip.clamp(state.tab_scroll);
+                let center = strip.to_strip(point.x - self.window_margin(), offset);
+                strip.slot(center - self.tab_size().width / 2.0, tabs.tabs().len() + 1)
+            });
+        let (layout, task) = self.take(item);
+        let Some(layout) = layout else {
+            return task;
+        };
+        let tab = self.add_layout(layout);
+        self.workspace.add_tab(window, tab);
+        self.workspace.move_tab(tab, index);
+        let duration = self.animation_duration();
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.tab_motion.add(tab, duration);
+            state.tab_motion.start(self.now);
+        }
+        task
+    }
+
+    /// Saca una pestaña o un panel de donde está, sin cerrar sus sesiones. Solo
+    /// para ponerlo en otro sitio que ya existe o se abre a continuación.
+    fn take(&mut self, item: DragItem) -> (Option<PaneLayout<SessionId>>, Task<Message>) {
+        let tab = match item {
+            DragItem::Tab(tab) => Some(tab),
+            DragItem::Pane(pane) => match self.tab_of(pane) {
+                Some(tab)
+                    if self
+                        .layouts
+                        .get_mut(&tab)
+                        .is_some_and(|layout| layout.remove(pane)) =>
+                {
+                    return (Some(PaneLayout::new(pane)), Task::none());
+                }
+                // Es el único de su pestaña: se va entera.
+                tab => tab,
+            },
+        };
+        let Some(tab) = tab else {
+            return (None, Task::none());
+        };
+        self.collapse_tab(tab);
+        (self.layouts.remove(&tab), self.remove_tab(tab))
+    }
+
+    /// Lo arrastrado se soltó fuera de las ventanas de Termita.
+    fn move_to_new_window(&mut self, item: DragItem) -> Task<Message> {
+        let tab = match item {
+            DragItem::Tab(tab) => Some(tab),
+            DragItem::Pane(pane) => self.tab_of(pane),
+        };
+        let Some(tab) = tab else {
+            return Task::none();
+        };
+        match item {
+            DragItem::Pane(pane) if self.layouts.get(&tab).is_some_and(|l| !l.is_single()) => {
+                let size = self.window_size_of(tab);
+                let (layout, task) = self.take(DragItem::Pane(pane));
+                let Some(layout) = layout else {
+                    return task;
+                };
+                let tab = self.add_layout(layout);
+                self.open_detached(tab, size)
+            }
+            _ => self.detach(tab),
+        }
     }
 
     /// Lanza una sesión nueva. Si no se conoce el tamaño en celdas, se estima
@@ -2433,7 +2987,7 @@ impl Termita {
                 let id = session.id();
                 self.sessions.insert(
                     id,
-                    Tab {
+                    Terminal {
                         session,
                         title: None,
                     },
@@ -2449,14 +3003,19 @@ impl Termita {
 
     // --- Utilidades ---------------------------------------------------------
 
-    fn active_tab(&mut self, window: window::Id) -> Option<&mut Tab> {
-        let id = self.workspace.active_tab(window)?;
+    /// Sesión del panel con foco de la pestaña activa: la que recibe el teclado.
+    fn focused(&self, window: window::Id) -> Option<SessionId> {
+        let tab = self.workspace.active_tab(window)?;
+        self.layouts.get(&tab).map(PaneLayout::focus)
+    }
+
+    fn focused_terminal(&mut self, window: window::Id) -> Option<&mut Terminal> {
+        let id = self.focused(window)?;
         self.sessions.get_mut(&id)
     }
 
     fn active_working_directory(&self, window: window::Id) -> Option<PathBuf> {
-        self.workspace
-            .active_tab(window)
+        self.focused(window)
             .and_then(|id| self.sessions.get(&id))
             .and_then(|tab| tab.session.working_directory())
             .or_else(|| std::env::current_dir().ok())

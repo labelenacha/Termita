@@ -77,6 +77,8 @@ pub struct TerminalView<'a, Message> {
     /// Margen libre alrededor del terminal (el padding): los globos de los
     /// bloques pueden asomar a él para no pegarse al texto.
     pub bleed: f32,
+    /// ¿Tiene el foco su panel? Si no, el cursor se dibuja hueco.
+    pub focused: bool,
     /// Mensaje a publicar cuando cambia el tamaño del área del terminal o la
     /// sesión mostrada (p. ej. al cambiar de pestaña o mover una pestaña a
     /// otra ventana).
@@ -478,6 +480,7 @@ pub fn terminal<'a, Message: 'a>(view: TerminalView<'a, Message>) -> Element<'a,
         metrics: view.metrics,
         block_style: view.block_style,
         bleed: view.bleed,
+        focused: view.focused,
         link: view.hovered_link,
         trail: view.cursor_trail,
         power: view.power_type,
@@ -512,6 +515,7 @@ pub struct TerminalPaint<'a> {
     pub metrics: CellMetrics,
     pub block_style: &'a BlockStyle,
     pub bleed: f32,
+    pub focused: bool,
     /// Enlace a subrayar (Ctrl sobre un enlace).
     pub link: Option<&'a Link>,
     /// Estela del cursor cuando salta; `None` sin ella.
@@ -1402,7 +1406,10 @@ impl TerminalPaint<'_> {
         };
         let default_bg = self.scheme.background;
         let offset = content.display_offset as i32;
-        let cursor = content.cursor;
+        let mut cursor = content.cursor;
+        if !self.focused && cursor.shape != CursorShape::Hidden {
+            cursor.shape = CursorShape::HollowBlock;
+        }
         let selection = content.selection;
         let cursor_row = cursor.point.line.0 + offset;
         let cursor_visible = cursor.shape != CursorShape::Hidden

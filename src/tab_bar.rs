@@ -3,7 +3,8 @@
 //! - Icono de la izquierda: abre o cierra el panel lateral (solo si el plugin
 //!   de carpetas está activo).
 //! - Clic en una pestaña: la activa. Arrastrarla por la barra la cambia de
-//!   sitio; soltarla fuera de la ventana la saca a una ventana nueva.
+//!   sitio; sobre el terminal la añade como panel, y fuera de la ventana la saca
+//!   a una ventana nueva.
 //! - Si no caben todas, la rueda y un deslizador las desplazan
 //!   (`tab_strip.rs`); el `+` queda siempre a la vista.
 //! - Clic derecho: saca la pestaña a una ventana nueva.
@@ -30,12 +31,12 @@ use crate::app::Message;
 use crate::config::{ColorScheme, Rgb};
 use crate::motion;
 use crate::reveal::{Anchor, Inner, reveal};
-use crate::session::SessionId;
 use crate::sidebar::{self, BASE_TEXT_SIZE};
 use crate::tab_strip::{self, StripState, TAB_SPACING, TabStrip};
 use crate::terminal_view::color;
 use crate::translucency::Translucency;
 use crate::window_frame;
+use crate::workspace::TabId;
 
 /// Tamaño de las pestañas, en píxeles lógicos.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -285,7 +286,7 @@ impl<M> Program<M> for PanelFillets {
 /// Lo que la barra necesita saber de cada pestaña.
 pub struct TabLabel {
     /// `None` si ya no está en la ventana y solo queda su hueco cerrándose.
-    pub id: Option<SessionId>,
+    pub id: Option<TabId>,
     pub title: String,
     /// Parte desplegada, de 0 a 1.
     pub progress: f32,
@@ -384,7 +385,7 @@ pub fn view<'a>(
         );
     }
     let dragged = strip.dragged.map(|(index, _)| index);
-    let ids: Vec<Option<SessionId>> = tabs.iter().map(|tab| tab.id).collect();
+    let ids: Vec<Option<TabId>> = tabs.iter().map(|tab| tab.id).collect();
     let tabs = tabs
         .into_iter()
         .enumerate()

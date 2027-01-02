@@ -28,6 +28,7 @@ Pestañas que se separan en ventanas, bloques de comandos, panel de archivos y p
 
 - **Pestañas y ventanas.** Cada pestaña tiene su propia sesión y se puede sacar a otra ventana sin reiniciar la shell.
 - **Bloques de comandos.** Cada orden se agrupa con su salida y muestra su resultado y duración. Puedes saltar entre bloques y copiar la salida de uno.
+- **Paneles.** Divide una pestaña en varios terminales, a mano o soltando otra pestaña encima. Cada panel tiene su sesión y se puede recolocar, maximizar o volver a sacar.
 - **Panel de carpetas.** Un árbol de archivos que sigue el directorio de la pestaña activa y respeta `.gitignore`.
 - **Historial de comandos.** Fecha, hora y resultado de cada orden, compartido entre ventanas, conservado entre sesiones y exportable.
 - **Temas, fuentes y estilos.** Se cambian con un clic, sin reiniciar; también puedes crear los tuyos en TOML.
@@ -141,18 +142,22 @@ Si la instalaste en `/usr/local`, usa `sudo make uninstall PREFIX=/usr/local`. L
 |---|---|
 | **Pestañas y ventanas** | |
 | `Ctrl+Shift+T` | Nueva pestaña en el directorio de la activa |
-| `Ctrl+Shift+W` | Cerrar la pestaña activa |
+| `Ctrl+Shift+W` | Cerrar el panel activo o, si es el único, la pestaña |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Pestaña siguiente / anterior |
 | `Ctrl+AvPág` / `Ctrl+RePág` | Pestaña siguiente / anterior |
 | `Alt+1` … `Alt+9` | Ir a la pestaña N |
 | `Ctrl+Shift+D` | Sacar la pestaña activa a otra ventana |
 | `Ctrl+Shift+N` | Nueva ventana |
+| **Paneles** | |
+| `Ctrl+Shift+E` / `Ctrl+Shift+S` | Dividir a la derecha / abajo |
+| `Alt+Shift+←` `→` `↑` `↓` | Ir al panel de ese lado |
+| `Ctrl+Shift+Enter` | Maximizar o restaurar el panel |
 | **Terminal** | |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copiar / pegar |
 | `Shift+RePág` / `Shift+AvPág` | Desplazarse por la salida anterior |
 | `Ctrl+Shift+↑` / `Ctrl+Shift+↓` | Ir al bloque anterior / siguiente |
 | `Ctrl+Shift+O` | Copiar la salida del bloque seleccionado o, si no hay ninguno, del último |
-| **Paneles** | |
+| **Paneles laterales** | |
 | `Ctrl+Shift+B` | Abrir o cerrar el panel lateral |
 | `Ctrl+,` | Abrir o cerrar la configuración |
 
@@ -174,6 +179,10 @@ Todos se pueden reasignar, salvo `Alt+1…9` y `Ctrl+AvPág`/`Ctrl+RePág`.
 | Barra de pestañas | Rueda, o arrastrar el deslizador de arriba | Desplazar las pestañas si no caben todas |
 | Pestaña | Arrastrar por la barra | Cambiarla de sitio |
 | Pestaña | Arrastrar fuera de la ventana o clic derecho | Sacarla a otra ventana |
+| Pestaña | Arrastrar sobre el terminal | Añadirla como panel en la mitad resaltada (Escape cancela) |
+| Pestaña | Arrastrar a otra ventana de Termita | Añadirla allí como panel o, sobre la barra, como pestaña |
+| Panel | Arrastrar su cabecera | Recolocarlo junto a otro, hacerlo pestaña (en la barra) o sacarlo a otra ventana |
+| Panel | Arrastrar el hueco entre dos | Cambiar su tamaño; doble clic los iguala |
 | Pestaña | Clic central o `×` | Cerrarla |
 | Carpetas | Clic en una carpeta | Expandirla o contraerla |
 | Carpetas | Clic derecho en una carpeta | Menú para entrar en ella con la shell o copiar su nombre, su ruta relativa (a la carpeta de la shell) o su ruta absoluta |
@@ -276,6 +285,13 @@ new_tab = "ctrl+shift+t"
 close_tab = "ctrl+shift+w"
 new_window = "ctrl+shift+n"
 detach_tab = "ctrl+shift+d"
+split_right = "ctrl+shift+e"
+split_down = "ctrl+shift+s"
+focus_left = "alt+shift+left"
+focus_right = "alt+shift+right"
+focus_up = "alt+shift+up"
+focus_down = "alt+shift+down"
+zoom_pane = "ctrl+shift+enter"
 next_tab = "ctrl+tab"
 previous_tab = "ctrl+shift+tab"
 copy = "ctrl+shift+c"
